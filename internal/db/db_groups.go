@@ -263,6 +263,19 @@ func (d *DB) RemoveWarn(groupID, userJID string) int {
 	return count
 }
 
+// ClearWarns apaga as advertências de um membro, ou do grupo inteiro quando
+// userJID é vazio.
+func (d *DB) ClearWarns(groupID, userJID string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if userJID == "" {
+		_, err := d.exec(`DELETE FROM warns WHERE group_id = ?`, groupID)
+		return err
+	}
+	_, err := d.exec(`DELETE FROM warns WHERE group_id = ? AND user_jid = ?`, groupID, normJID(userJID))
+	return err
+}
+
 func (d *DB) ListWarns(groupID string) map[string]WarnEntry {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
