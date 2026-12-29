@@ -709,7 +709,7 @@ func registerUtilidades(r *Registry) {
 			if key == "" {
 				return ctx.Reply("⚠️ `GEMINI_API_KEY` não configurada.")
 			}
-			endpoint := "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + url.QueryEscape(key)
+			endpoint := "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
 			payload := map[string]any{
 				"contents": []map[string]any{
 					{"parts": []map[string]string{{"text": ctx.Q}}},
@@ -724,7 +724,7 @@ func registerUtilidades(r *Registry) {
 					} `json:"content"`
 				} `json:"candidates"`
 			}
-			if err := httpPostJSON(endpoint, payload, nil, &res); err != nil {
+			if err := httpPostJSON(endpoint, payload, map[string]string{"x-goog-api-key": key}, &res); err != nil {
 				return ctx.Reply("❌ Erro na IA: " + err.Error())
 			}
 			if len(res.Candidates) == 0 || len(res.Candidates[0].Content.Parts) == 0 {

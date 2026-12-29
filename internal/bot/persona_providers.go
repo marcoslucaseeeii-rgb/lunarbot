@@ -332,7 +332,7 @@ func (c *Client) callGeminiModels(payload map[string]any) (string, bool, error) 
 			logger.Yellow("[Lunar Model] orçamento de tempo esgotado, abortando cadeia")
 			break
 		}
-		endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, url.QueryEscape(c.cfg.GeminiAPIKey))
+		endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", model)
 		requestCtx, cancelRequest := context.WithTimeout(ctx, 10*time.Second)
 		req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader(raw))
 		if err != nil {
@@ -341,6 +341,8 @@ func (c *Client) callGeminiModels(payload map[string]any) (string, bool, error) 
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
+		// Key goes in a header: transport errors print the URL into the logs.
+		req.Header.Set("x-goog-api-key", c.cfg.GeminiAPIKey)
 		started := time.Now()
 		resp, err := personaHTTP.Do(req)
 		if err != nil {
@@ -644,9 +646,9 @@ func lunarFallbackReply(senderName, body string, isDono bool, ownerName string, 
 		}
 	case strings.Contains(lower, "?"):
 		pool = []string{
-			"boa pergunta, me conta mais",
-			"depende hein 👀 explica direito isso aí",
-			"sei não viu, o que você acha?",
+			"travei aqui agora, me pergunta de novo daqui a pouquinho?",
+			"deu um branco em mim, manda de novo já já",
+			"não consegui pensar nisso agora, tenta de novo em uns minutos?",
 		}
 	default:
 		pool = []string{
