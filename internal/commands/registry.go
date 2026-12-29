@@ -156,7 +156,6 @@ func RegisterAll(r *Registry) {
 	registerMidias(r)
 	registerDownloads(r)
 	registerTojiPack(r)
-	registerTojiAdmPack(r)
 	registerExtras(r)
 	registerResenha(r)
 	registerSimi(r)
@@ -167,4 +166,6 @@ func RegisterAll(r *Registry) {
 	registerAnimais(r)
 	registerFotoIA(r)
 	registerIAProviders(r)
+	// Por último: os apelidos do menu Toji apontam para comandos acima.
+	registerTojiAdmPack(r)
 }

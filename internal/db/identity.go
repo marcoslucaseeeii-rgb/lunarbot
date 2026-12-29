@@ -178,6 +178,8 @@ func (d *DB) MergeIdentity(lid, pn string) error {
 	if lid == "" || pn == "" || lid == pn {
 		return nil
 	}
+	d.ecoMu.Lock()
+	defer d.ecoMu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 

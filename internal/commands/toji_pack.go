@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"net/url"
+	"nyxbot-go/internal/db"
 	"strings"
 )
 
@@ -259,9 +260,10 @@ func registerTojiPack(r *Registry) {
 			if ctx.Q == "" {
 				return ctx.Reply("❗ Informe seu novo nick.")
 			}
-			u := ctx.DB.GetUser(ctx.Sender.String())
-			u.Nome = ctx.Q
-			_ = ctx.DB.SaveUser(u)
+			ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.Sender.String(), func(u *db.User) bool {
+				u.Nome = ctx.Q
+				return true
+			})
 			return ctx.Reply("✅ Nick atualizado para *" + ctx.Q + "*!")
 		},
 	})

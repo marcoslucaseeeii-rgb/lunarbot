@@ -316,6 +316,50 @@ func downloadRapidAPIMP3(apiKey, videoID string) ([]byte, error) {
 	return data, nil
 }
 
+// ytDlpTimeout impede que um download travado segure um worker para sempre.
+const ytDlpTimeout = 3 * time.Minute
+
+func runYtDlpWithTimeout(bin string, args ...string) ([]byte, error) {
+	cctx, cancel := context.WithTimeout(context.Background(), ytDlpTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, bin, args...).CombinedOutput()
+	if cctx.Err() != nil {
+		return out, fmt.Errorf("tempo esgotado")
+	}
+	return out, err
+}
+
+// ytDlpFailure resume a saída do yt-dlp na última linha de erro, em vez de
+// despejar o log inteiro no chat.
+func ytDlpFailure(out []byte, err error) string {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	msg := strings.TrimSpace(lines[len(lines)-1])
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "ERROR:") {
+			msg = strings.TrimSpace(lines[i])
+			break
+		}
+	}
+	if msg == "" {
+		msg = err.Error()
+	}
+	if r := []rune(msg); len(r) > 200 {
+		msg = string(r[:200]) + "..."
+	}
+	return msg
+}
+
+// asksForAudio diz se o pedido fala em áudio, ignorando o texto dos links.
+func asksForAudio(request string) bool {
+	words := strings.ToLower(httpURLRE.ReplaceAllString(request, " "))
+	for _, w := range []string{"mp3", "áudio", "audio", "música", "musica"} {
+		if strings.Contains(words, w) {
+			return true
+		}
+	}
+	return false
+}
+
 func findYtDlp() string {
 	if p, err := exec.LookPath("yt-dlp"); err == nil {
 		return p
@@ -333,12 +377,17 @@ func registerDownloads(r *Registry) {
 		playCancelMu sync.Mutex
 		playGen      = map[string]uint64{}
 	)
-	bumpPlayGen := func(chat string) uint64 {
+	cancelPlays := func(chat string) {
 		playCancelMu.Lock()
 		playGen[chat]++
-		g := playGen[chat]
 		playCancelMu.Unlock()
-		return g
+	}
+	// Só o .cancelar avança a geração: um .play novo não derruba o anterior,
+	// que pode ser de outra pessoa do grupo.
+	currentPlayGen := func(chat string) uint64 {
+		playCancelMu.Lock()
+		defer playCancelMu.Unlock()
+		return playGen[chat]
 	}
 	isPlayGenActive := func(chat string, g uint64) bool {
 		playCancelMu.Lock()
@@ -350,7 +399,7 @@ func registerDownloads(r *Registry) {
 		Name: "cancelar", Aliases: []string{"cancel", "cancelarplay", "pararplay"}, Category: "downloads",
 		Description: "Cancela o download de música em andamento/fila no chat",
 		Execute: func(ctx *Context) error {
-			bumpPlayGen(ctx.From.String())
+			cancelPlays(ctx.From.String())
 			return ctx.Reply("🛑 Download cancelado para este chat.")
 		},
 	})
@@ -362,7 +411,7 @@ func registerDownloads(r *Registry) {
 			if ctx.Q == "" {
 				return ctx.Reply("❗ Informe o nome da música ou link.")
 			}
-			myGen := bumpPlayGen(ctx.From.String())
+			myGen := currentPlayGen(ctx.From.String())
 			ctx.React("🎵")
 
 			// Resolve the video id fast: URL regex hit, otherwise one search page.
@@ -498,13 +547,13 @@ func registerDownloads(r *Registry) {
 			}
 			outPath := filepath.Join(ctx.Config.RootDir, "temp", fmt.Sprintf("vid_%d.mp4", time.Now().UnixNano()))
 			defer os.Remove(outPath)
-			cmd := exec.Command(findYtDlp(), "-f", "mp4[filesize<30M]/best[ext=mp4]/best", "--max-filesize", "30M", "-o", outPath, query)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				return ctx.Reply("❌ Erro ao baixar vídeo: " + string(out))
+			if out, err := runYtDlpWithTimeout(findYtDlp(), "-f", "mp4[filesize<30M]/best[ext=mp4]/best", "--max-filesize", "30M", "-o", outPath, query); err != nil {
+				return ctx.Reply("❌ Erro ao baixar vídeo: " + ytDlpFailure(out, err))
 			}
 			data, err := os.ReadFile(outPath)
 			if err != nil {
-				return ctx.Reply("❌ Erro ao ler vídeo.")
+				// yt-dlp sai sem erro e sem arquivo quando passa do limite.
+				return ctx.Reply("❌ Não consegui baixar: o vídeo passa de 30MB.")
 			}
 			return ctx.SendVideo(data, "🎬 "+ctx.Q, false)
 		},
@@ -517,8 +566,7 @@ func registerDownloads(r *Registry) {
 			if ctx.Q == "" {
 				return ctx.Reply("❗ Informe o que deseja pesquisar.")
 			}
-			cmd := exec.Command(findYtDlp(), "--flat-playlist", "--print", "%(title)s | https://youtu.be/%(id)s", "ytsearch5:"+ctx.Q)
-			out, err := cmd.CombinedOutput()
+			out, err := runYtDlpWithTimeout(findYtDlp(), "--flat-playlist", "--print", "%(title)s | https://youtu.be/%(id)s", "ytsearch5:"+ctx.Q)
 			if err != nil {
 				return ctx.Reply("❌ Erro na pesquisa: " + err.Error())
 			}
@@ -534,8 +582,7 @@ func registerDownloads(r *Registry) {
 				if targetURL == "" {
 					return ctx.Reply("❗ Informe uma URL válida.")
 				}
-				lowerAll := strings.ToLower(ctx.Body + " " + ctx.Q)
-				wantsMP3 := strings.Contains(lowerAll, "mp3") || strings.Contains(lowerAll, "áudio") || strings.Contains(lowerAll, "audio") || strings.Contains(lowerAll, "música") || strings.Contains(lowerAll, "musica")
+				wantsMP3 := asksForAudio(ctx.Body + " " + ctx.Q)
 				if wantsMP3 {
 					ctx.React("🎵")
 				} else {

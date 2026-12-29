@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"nyxbot-go/internal/db"
 	"os"
 	"path/filepath"
 	"sort"
@@ -686,14 +687,13 @@ func registerResenha(r *Registry) {
 		Name: "roletarussa", Aliases: []string{"roleta"}, Category: "resenha", Description: "Roleta russa no chat",
 		Execute: func(ctx *Context) error {
 			if randInt(1, 6) == 1 {
-				u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.Sender.String())
-				loss := int64(30)
-				if u.Coins < loss {
-					loss = u.Coins
-				}
-				u.Coins -= loss
-				u.Losses++
-				_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
+				var loss int64
+				ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.Sender.String(), func(u *db.User) bool {
+					loss = min(30, u.Coins)
+					u.Coins -= loss
+					u.Losses++
+					return true
+				})
 				cap := fmt.Sprintf("💥 *POW!* %s rodou e levou bala! Perdeu *%d %s* 💀", mentionTag(ctx.Sender), loss, ctx.Config.Moeda.Simbolo)
 				img, err := renderGameCard("ROLETA RUSSA", "POW! Levou bala!", []string{fmt.Sprintf("@%s perdeu %d %s", ctx.Sender.User, loss, ctx.Config.Moeda.Simbolo)}, colRose)
 				return sendCard(ctx, img, err, cap, ctx.Sender.String())
@@ -717,13 +717,12 @@ func registerResenha(r *Registry) {
 			if randInt(0, 1) == 1 {
 				winner, loser = target, ctx.Sender
 			}
-			uW := ctx.DB.GetScopedUser(ctx.ScopeID, winner.String())
-			uW.Wins++
-			uW.Coins += 40
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, uW)
-			uL := ctx.DB.GetScopedUser(ctx.ScopeID, loser.String())
-			uL.Losses++
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, uL)
+			ctx.DB.UpdateScopedUsers(ctx.ScopeID, winner.String(), loser.String(), func(uW, uL *db.User) bool {
+				uW.Wins++
+				uW.Coins += 40
+				uL.Losses++
+				return true
+			})
 			cap := fmt.Sprintf("⚔️ *X1 PESADO!*\n%s amassou %s na porrada e levou *+40 %s* 🏆", mentionTag(winner), mentionTag(loser), ctx.Config.Moeda.Simbolo)
 			img, err := renderVersusCard("DUELO X1", "Vencedor: @"+winner.User, "@"+ctx.Sender.User, "@"+target.User, "VS", fmt.Sprintf("%s venceu e levou +40 %s!", winner.User, ctx.Config.Moeda.Simbolo), fetchAvatar(ctx, ctx.Sender), fetchAvatar(ctx, target), colAmber)
 			return sendCard(ctx, img, err, cap, winner.String(), loser.String())
@@ -737,36 +736,45 @@ func registerResenha(r *Registry) {
 			if target.IsEmpty() || target == ctx.Sender {
 				return ctx.Reply("❗ Marca quem você quer assaltar kkk")
 			}
-			victim := ctx.DB.GetScopedUser(ctx.ScopeID, target.String())
-			if newInv, shielded := consumeInventoryItem(victim.Inventory, "Escudo"); shielded {
-				victim.Inventory = newInv
-				_ = ctx.DB.SaveScopedUser(ctx.ScopeID, victim)
+			shielded, broke := false, false
+			var stolen int64
+			ctx.DB.UpdateScopedUser(ctx.ScopeID, target.String(), func(victim *db.User) bool {
+				if newInv, ok := consumeInventoryItem(victim.Inventory, "Escudo"); ok {
+					victim.Inventory = newInv
+					shielded = true
+					return true
+				}
+				if victim.Coins < 20 {
+					broke = true
+					return false
+				}
+				if randInt(1, 100) > 45 {
+					return false
+				}
+				stolen = min(int64(randInt(15, 50)), victim.Coins)
+				victim.Coins -= stolen
+				return true
+			})
+			if shielded {
 				cap := fmt.Sprintf("🛡️ %s tinha um *Escudo* da loja e bloqueou o assalto de %s!", mentionTag(target), mentionTag(ctx.Sender))
 				img, err := renderGameCard("ASSALTO BLOQUEADO", "Escudo Ativado!", []string{fmt.Sprintf("@%s gastou 1 Escudo e protegeu suas moedas!", target.User)}, colCyan)
 				return sendCard(ctx, img, err, cap, target.String(), ctx.Sender.String())
 			}
-			if victim.Coins < 20 {
+			if broke {
 				return ctx.Reply("💸 Essa pessoa tá lisa demais, nem vale a pena roubar.")
 			}
-			if randInt(1, 100) <= 45 {
-				stolen := int64(randInt(15, 50))
-				if stolen > victim.Coins {
-					stolen = victim.Coins
-				}
-				victim.Coins -= stolen
-				_ = ctx.DB.SaveScopedUser(ctx.ScopeID, victim)
+			if stolen > 0 {
 				ctx.DB.AddScopedCoins(ctx.ScopeID, ctx.Sender.String(), stolen)
 				cap := fmt.Sprintf("🥷 %s passou a mão em *%d %s* de %s e saiu correndo!", mentionTag(ctx.Sender), stolen, ctx.Config.Moeda.Simbolo, mentionTag(target))
 				img, err := renderGameCard("ASSALTO", "Sucesso na fuga!", []string{fmt.Sprintf("%s levou %d %s de %s", ctx.Sender.User, stolen, ctx.Config.Moeda.Simbolo, target.User)}, colEmerald)
 				return sendCard(ctx, img, err, cap, ctx.Sender.String(), target.String())
 			}
-			thief := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.Sender.String())
-			fine := int64(25)
-			if thief.Coins < fine {
-				fine = thief.Coins
-			}
-			thief.Coins -= fine
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, thief)
+			var fine int64
+			ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.Sender.String(), func(thief *db.User) bool {
+				fine = min(25, thief.Coins)
+				thief.Coins -= fine
+				return true
+			})
 			cap := fmt.Sprintf("🚓 Deu ruim! %s foi pego tentando roubar %s e pagou *%d %s* de multa!", mentionTag(ctx.Sender), mentionTag(target), fine, ctx.Config.Moeda.Simbolo)
 			img, err := renderGameCard("ASSALTO", "Preso em flagrante!", []string{fmt.Sprintf("%s pagou %d %s de multa", ctx.Sender.User, fine, ctx.Config.Moeda.Simbolo)}, colRose)
 			return sendCard(ctx, img, err, cap, ctx.Sender.String(), target.String())

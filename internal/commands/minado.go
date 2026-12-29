@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"nyxbot-go/internal/db"
@@ -34,6 +35,10 @@ var minadoLevels = map[string]minadoLevel{
 	"medio":   {Key: "medio", Label: "Médio", Size: 8, Mines: 12, Reward: 120},
 	"dificil": {Key: "dificil", Label: "Difícil", Size: 10, Mines: 22, Reward: 250},
 }
+
+// minadoLocks serializes a player's moves: two parallel ".mina" would overwrite
+// each other's reveal, or both win the same board.
+var minadoLocks sync.Map
 
 var minaNumberEmoji = []string{"⬜", "1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣"}
 
@@ -257,7 +262,7 @@ func registerMinado(r *Registry) {
 			if existing := minadoLoad(ctx); existing != nil {
 				return ctx.Reply("💣 Você já tem um jogo em andamento. Use *" + ctx.Prefix + "mina <casa>* ou *" + ctx.Prefix + "minareset* para recomeçar.\n\n" + minadoRender(existing))
 			}
-			key := strings.ToLower(strings.TrimSpace(ctx.Q))
+			key := stripAccentsForca(strings.ToLower(strings.TrimSpace(ctx.Q)))
 			level, ok := minadoLevels[key]
 			if !ok {
 				level = minadoLevels["medio"]
@@ -276,6 +281,10 @@ func registerMinado(r *Registry) {
 		Description: "Revela uma casa do Campo Minado",
 		Usage:       ".mina A1",
 		Execute: func(ctx *Context) error {
+			lock, _ := minadoLocks.LoadOrStore(ctx.From.String()+"|"+ctx.PermSender.String(), &sync.Mutex{})
+			mu := lock.(*sync.Mutex)
+			mu.Lock()
+			defer mu.Unlock()
 			b := minadoLoad(ctx)
 			if b == nil {
 				return ctx.Reply("❗ Nenhum jogo ativo. Comece com *" + ctx.Prefix + "minado*.")
@@ -294,18 +303,20 @@ func registerMinado(r *Registry) {
 			hit, won := minadoReveal(b, idx)
 			if hit {
 				_ = ctx.DB.DeleteMinadoGame(ctx.From.String(), ctx.PermSender.String())
-				u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.PermSender.String())
-				u.Losses++
-				_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
+				ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.PermSender.String(), func(u *db.User) bool {
+					u.Losses++
+					return true
+				})
 				return ctx.Reply("💥 *BOOM!* Você pisou numa mina.\n\n" + minadoRender(b) + "\nUse *" + ctx.Prefix + "minado* para jogar de novo.")
 			}
 			if won {
 				_ = ctx.DB.DeleteMinadoGame(ctx.From.String(), ctx.PermSender.String())
 				level := minadoLevels[b.Difficulty]
-				coins := ctx.DB.AddScopedCoins(ctx.ScopeID, ctx.PermSender.String(), level.Reward)
-				u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.PermSender.String())
-				u.Wins++
-				_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
+				coins := ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.PermSender.String(), func(u *db.User) bool {
+					u.Coins += level.Reward
+					u.Wins++
+					return true
+				}).Coins
 				revealed, safe := minadoCounts(b)
 				ctx.DB.SetGameRecord("minado", b.Difficulty, ctx.PermSender.String(), int64(revealed))
 				return ctx.Reply(fmt.Sprintf("🏆 *VITÓRIA!* Você limpou o tabuleiro %s.\n+%d %s (saldo: %d)\nCasas seguras: %d/%d\n\n%s",

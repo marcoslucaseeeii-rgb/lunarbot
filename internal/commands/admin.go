@@ -99,10 +99,25 @@ func registerAdmin(r *Registry) {
 	toggleGroupFeature(r, "antiflood", "antiflood", "Antiflood")
 	toggleGroupFeature(r, "antitodos", "antitodos", "Anti-todos")
 	toggleGroupFeature(r, "antifake", "antifake", "Antifake")
-	toggleGroupFeature(r, "antidelete", "antidelete", "Antidelete")
-	toggleGroupFeature(r, "viewonce", "viewonce", "ViewOnce")
-	toggleGroupFeature(r, "antiproc", "antiproc", "Antiproc")
-	toggleGroupFeature(r, "resenha", "resenha", "Modo Resenha")
+	// Nomes conhecidos sem implementação: não dizem que foram ativados.
+	for _, p := range []struct{ name, hint string }{
+		{"antidelete", ""},
+		{"viewonce", "Use *{p}revela* respondendo a mídia."},
+		{"antiproc", ""},
+		{"resenha", ""},
+	} {
+		r.Register(&Command{
+			Name: p.name, Category: "admin", Admin: true, OnlyGroup: true,
+			Description: "Ainda não disponível",
+			Execute: func(ctx *Context) error {
+				msg := fmt.Sprintf("🚧 *%s%s* ainda não está disponível. Nada foi alterado.", ctx.Prefix, p.name)
+				if p.hint != "" {
+					msg += "\n" + strings.ReplaceAll(p.hint, "{p}", ctx.Prefix)
+				}
+				return ctx.Reply(msg)
+			},
+		})
+	}
 
 	r.Register(&Command{
 		Name: "bemvindo", Aliases: []string{"welcome"}, Category: "admin", Admin: true, OnlyGroup: true,
@@ -147,6 +162,9 @@ func registerAdmin(r *Registry) {
 			target := resolveTarget(ctx)
 			if target.IsEmpty() {
 				return ctx.Reply("❗ Marque, responda ou informe o número de quem deseja remover.")
+			}
+			if isBotTarget(ctx, target) {
+				return ctx.Reply("❗ Não posso remover a mim mesmo.")
 			}
 			_, err := ctx.Bot.Raw().UpdateGroupParticipants(context.Background(), ctx.From, []types.JID{target}, whatsmeow.ParticipantChangeRemove)
 			if err != nil {
@@ -206,6 +224,9 @@ func registerAdmin(r *Registry) {
 			target := resolveTarget(ctx)
 			if target.IsEmpty() {
 				return ctx.Reply("❗ Marque ou responda alguém.")
+			}
+			if isBotTarget(ctx, target) {
+				return ctx.Reply("❗ Não vou rebaixar a mim mesmo.")
 			}
 			_, err := ctx.Bot.Raw().UpdateGroupParticipants(context.Background(), ctx.From, []types.JID{target}, whatsmeow.ParticipantChangeDemote)
 			if err != nil {
@@ -295,10 +316,18 @@ func registerAdmin(r *Registry) {
 			if target.IsEmpty() {
 				return ctx.Reply("❗ Marque ou responda alguém.")
 			}
+			if isBotTarget(ctx, target) {
+				return ctx.Reply("❗ Não posso advertir a mim mesmo.")
+			}
 			count := ctx.DB.AddWarn(ctx.From.String(), target.String(), ctx.Q)
-			ctx.LATAM.Warn(ctx.From.String(), target.String(), ctx.PushName, ctx.Q, ctx.PushName, count)
+			// O apelido no painel é o do advertido, não o de quem aplicou.
+			ctx.LATAM.Warn(ctx.From.String(), target.String(), "", ctx.Q, ctx.PushName, count)
 			if count >= 3 && ctx.IsBotAdmin {
-				_, _ = ctx.Bot.Raw().UpdateGroupParticipants(context.Background(), ctx.From, []types.JID{target}, whatsmeow.ParticipantChangeRemove)
+				if err := ctx.Bot.RemoveGroupParticipant(ctx.From, target); err != nil {
+					return ctx.Bot.SendText(ctx.From, fmt.Sprintf("⚠️ %s atingiu *%d/3 advertências*, mas não consegui remover: %v", mentionTag(target), count, err), target.String())
+				}
+				_ = ctx.DB.ClearWarns(ctx.From.String(), target.String())
+				ctx.Bot.InvalidateGroupCache(ctx.From)
 				return ctx.Bot.SendText(ctx.From, fmt.Sprintf("⚠️ %s atingiu *3/3 advertências* e foi removido!", mentionTag(target)), target.String())
 			}
 			return ctx.Bot.SendText(ctx.From, fmt.Sprintf("⚠️ %s recebeu uma advertência (*%d/3*).", mentionTag(target), count), target.String())
@@ -765,4 +794,16 @@ func registerAdmin(r *Registry) {
 			return ctx.Reply(sb.String())
 		},
 	})
+}
+
+// isBotTarget reports whether target is the bot's own account.
+func isBotTarget(ctx *Context, target types.JID) bool {
+	raw := ctx.Bot.Raw()
+	if raw == nil || raw.Store == nil {
+		return false
+	}
+	if raw.Store.ID != nil && target.User == raw.Store.ID.User {
+		return true
+	}
+	return !raw.Store.LID.IsEmpty() && target.User == raw.Store.LID.User
 }
