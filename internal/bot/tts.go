@@ -135,12 +135,13 @@ func synthesizeGeminiTTS(rootDir, apiKey, voice, text string) ([]byte, error) {
 		return nil, err
 	}
 
-	endpoint := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=" + url.QueryEscape(apiKey)
+	endpoint := "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent"
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
 
 	client := httpx.Client(30 * time.Second)
 	resp, err := client.Do(req)

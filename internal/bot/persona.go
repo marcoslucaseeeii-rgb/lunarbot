@@ -11,7 +11,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"net/http"
-	"net/url"
 	"nyxbot-go/internal/logger"
 	"os"
 	"os/exec"
@@ -427,6 +426,9 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		strings.Contains(lower, "oq e") || strings.Contains(lower, "o que é") ||
 		strings.Contains(lower, "o que e") || strings.Contains(lower, "pra que serve") ||
 		strings.Contains(lower, "como funciona")
+	// Loose keyword intents (menu, beijo, revela...) only count in a short
+	// message that is not a question; in longer talk the word is just a word.
+	isShortAsk := !isExplain && !strings.Contains(lower, "?") && len(strings.Fields(lower)) <= 6
 	switch {
 	case wantsMakeSticker && strings.Contains(lower, "figurinha") && (strings.Contains(lower, "audio") || strings.Contains(lower, "áudio")):
 		return "figaudio", rawFields, rawAfterLunar, true
@@ -434,7 +436,7 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		return "stickercirculo", rawFields, rawAfterLunar, true
 	case wantsMakeSticker && (strings.Contains(lower, "figurinha") || strings.Contains(lower, "sticker")):
 		return "sticker", rawFields, rawAfterLunar, true
-	case !isExplain && (strings.Contains(lower, "menu") || strings.Contains(lower, "comandos") || strings.Contains(lower, "lista de comandos")):
+	case len(strings.Fields(lower)) <= 6 && !isExplain && (strings.Contains(lower, "menu") || strings.Contains(lower, "comandos") || strings.Contains(lower, "lista de comandos")):
 		return "menu", nil, "", true
 	// Natural request for the list of donos: run the real command instead of
 	// letting the persona answer from stale memory or inventing a list.
@@ -442,7 +444,7 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	case !isExplain && strings.Contains(lower, "dono") &&
 		(strings.Contains(lower, "lista") || strings.Contains(lower, "quem") || strings.Contains(lower, "quais")):
 		return "listdono", nil, "", true
-	case strings.Contains(lower, "revela") || strings.Contains(lower, "visualização única") || strings.Contains(lower, "visualizacao unica"):
+	case isShortAsk && strings.Contains(lower, "revela") || strings.Contains(lower, "visualização única") || strings.Contains(lower, "visualizacao unica"):
 		return "revela", nil, "", true
 	case strings.Contains(lower, "abre o grupo") || strings.Contains(lower, "abrir grupo") || strings.Contains(lower, "abrir o grupo"):
 		return "abrir", nil, "", true
@@ -482,15 +484,15 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		if query != "" {
 			return "play", strings.Fields(query), query, true
 		}
-	case strings.Contains(lower, "abraça") || strings.Contains(lower, "abrace") || strings.Contains(lower, "abraca") || strings.Contains(lower, "abraço"):
+	case isShortAsk && (strings.Contains(lower, "abraça") || strings.Contains(lower, "abrace") || strings.Contains(lower, "abraca") || strings.Contains(lower, "abraço")):
 		return "abraco", rawFields, rawAfterLunar, true
-	case strings.Contains(lower, "beija") || strings.Contains(lower, "beije") || strings.Contains(lower, "beijo"):
+	case isShortAsk && (strings.Contains(lower, "beija") || strings.Contains(lower, "beije") || strings.Contains(lower, "beijo")):
 		return "beijo", rawFields, rawAfterLunar, true
 	case strings.Contains(lower, "dá um tapa") || strings.Contains(lower, "da um tapa"):
 		return "tapa", rawFields, rawAfterLunar, true
 	case strings.Contains(lower, "dá um soco") || strings.Contains(lower, "da um soco"):
 		return "soco", rawFields, rawAfterLunar, true
-	case strings.Contains(lower, "shippa") || strings.Contains(lower, "shipa"):
+	case isShortAsk && (strings.Contains(lower, "shippa") || strings.Contains(lower, "shipa")):
 		return "ship", rawFields, rawAfterLunar, true
 	case strings.HasPrefix(lower, "repete "):
 		txt := strings.TrimSpace(rawAfterLunar[len("repete "):])
@@ -679,7 +681,9 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 		}
 	}
 
+	usedFallback := false
 	if reply == "" {
+		usedFallback = true
 		if needsWebSearch(rawBody) {
 			reply = "não consegui confirmar essa informação em fontes confiáveis agora, então prefiro não chutar. tenta de novo mais tarde?"
 		} else {
@@ -768,7 +772,8 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 		reply = closedReply
 	}
 
-	if c.db != nil && reply != "" {
+	// Canned fallback lines stay out of history, or the model later imitates them.
+	if c.db != nil && reply != "" && !usedFallback {
 		roleTag := senderName
 		if isDono {
 			roleTag = senderName + " (SEU DONO)"
@@ -1024,6 +1029,10 @@ func lunarAccessProfile(isDono, isAdmin, isVip, isBotAdmin, isGroup bool) string
 	return strings.Join(profile, "; ")
 }
 
+// aggressiveWordRE matches whole words only (on accent-folded text): as
+// substrings, "cu" flagged "escuta", "procura" and "cuidado" as insults.
+var aggressiveWordRE = regexp.MustCompile(`\b(merda|porra|caralho|fdp|otario|otaria|idiota|burro|burra|chata|cala a boca|se fuder|bosta|desgraca|filho da puta|cu|bunda|trouxa|imbecil|estupido|estupida)s?\b`)
+
 // classifyTone detects whether the incoming message is neutral/friendly.
 // For those, the reply must stay warm and never turn into an unprovoked jab,
 // regardless of how aggressive the stored conversation history looks.
@@ -1037,15 +1046,8 @@ func classifyTone(body string) (neutral bool) {
 		"á", "a", "à", "a", "ã", "a", "â", "a", "é", "e", "ê", "e",
 		"í", "i", "ó", "o", "ô", "o", "ú", "u", "ç", "c",
 	).Replace(lower)
-	aggressive := []string{
-		"merda", "porra", "caralho", "fdp", "otario", "otária", "idiota", "burro",
-		"burra", "chata", "cala a boca", "se fuder", "vai se fuder", "bosta",
-		"desgraca", "filho da puta", "cu", "bunda", "trouxa", "imbecil", "estupido",
-	}
-	for _, w := range aggressive {
-		if strings.Contains(lower, w) {
-			return false
-		}
+	if aggressiveWordRE.MatchString(lower) {
+		return false
 	}
 	// Short greetings, thanks and light banter are always neutral.
 	neutralStarts := []string{
@@ -1275,8 +1277,10 @@ func (c *Client) askLunarGeminiLive(chatID, senderJID, senderName, body string, 
 
 	hist, userFacts, chatFacts := c.loadLunarContext(chatID, senderJID, body)
 
-	wsURL := "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + url.QueryEscape(c.cfg.GeminiAPIKey)
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	wsURL := "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"x-goog-api-key": []string{c.cfg.GeminiAPIKey}},
+	})
 	if err != nil {
 		return "", nil, err
 	}
@@ -1292,7 +1296,7 @@ func (c *Client) askLunarGeminiLive(chatID, senderJID, senderName, body string, 
 		"setup": map[string]any{
 			"model": "models/gemini-3.8-live",
 			"systemInstruction": map[string]any{
-				"parts": []map[string]string{{"text": buildLunarSystemPrompt(c.cfg.NomeDoDono, senderName, isDono, userFacts, chatFacts, c.commandCatalogForUser(accessProfile), body)}},
+				"parts": []map[string]string{{"text": buildLunarSystemPrompt(c.cfg.NomeDoDono, senderName, isDono, userFacts, chatFacts, c.relevantCommandCatalog(accessProfile, body), body)}},
 			},
 			"generationConfig": map[string]any{
 				"responseModalities": []string{"AUDIO"},
@@ -1401,7 +1405,7 @@ func (c *Client) askLunarGeminiLive(chatID, senderJID, senderName, body string, 
 
 func (c *Client) askLunarGemini(chatID, senderJID, senderName, body string, isDono bool, accessProfile string, imgData []byte, imgMime string) (string, error) {
 	hist, userFacts, chatFacts := c.loadLunarContext(chatID, senderJID, body)
-	systemPrompt := buildLunarSystemPrompt(c.cfg.NomeDoDono, senderName, isDono, userFacts, chatFacts, c.commandCatalogForUser(accessProfile), body)
+	systemPrompt := buildLunarSystemPrompt(c.cfg.NomeDoDono, senderName, isDono, userFacts, chatFacts, c.relevantCommandCatalog(accessProfile, body), body)
 
 	// Search only for live/volatile facts or when the user explicitly asks for
 	// web research. Tavily and Serper run in parallel with one shared deadline.
@@ -1600,7 +1604,7 @@ func (c *Client) askLunarGemini(chatID, senderJID, senderName, body string, isDo
 	if !hasImage {
 		if groqKey := strings.TrimSpace(os.Getenv("GROQ_API_KEY")); groqKey != "" {
 			logger.Yellow("[Lunar Persona] Gemini unavailable, trying Groq fallback")
-			if groqReply, groqErr := c.openAIChatWithImage("Groq", "https://api.groq.com/openai/v1", groqKey, "openai/gpt-oss-120b", systemPrompt, hist, userMsg, nil, ""); groqErr == nil && groqReply != "" {
+			if groqReply, groqErr := c.openAIChatWithImage("Groq", "https://api.groq.com/openai/v1", groqKey, "openai/gpt-oss-120b", systemPrompt, lastTurns(hist, groqHistoryTurns), userMsg, nil, ""); groqErr == nil && groqReply != "" {
 				logger.Green("[Lunar Reply] provider=groq")
 				return groqReply, nil
 			} else if groqErr != nil {

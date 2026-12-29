@@ -392,14 +392,15 @@ func setLunarIgnored(chat, user string, d time.Duration) {
 	lunarIgnoreMu.Unlock()
 }
 
+// An insult counts only when aimed at Lunar: the whole message, or right after
+// "você é", "sua"... A bare substring muted people asking where to drop "lixo".
+const lunarInsults = `(?:cachorra|burra|imprestavel|vagabunda|inutil|lixo|idiota|otaria|fdp|desgraca)`
+
+var lunarInsultRE = regexp.MustCompile(`^(?:(?:sua|seu|sa) )?` + lunarInsults + `(?: (?:` + lunarInsults + `|kkk+))*$|` +
+	`\b(?:sua|voce e|vc e|vc eh|tu e|tu es|voce ta|vc ta)(?: (?:uma?|muito|mt|mto|tao|mega|super))* ` + lunarInsults + `\b`)
+
 func isInsultingLunar(body string) bool {
-	l := strings.ToLower(body)
-	for _, w := range []string{"cachorra", "burra", "imprestavel", "imprestável", "vagabunda", "inutil", "inútil", "lixo", "idiota", "otaria", "otária", "fdp", "desgraca", "desgraça"} {
-		if strings.Contains(l, w) {
-			return true
-		}
-	}
-	return false
+	return lunarInsultRE.MatchString(normalizedLunarActionText(body))
 }
 
 func (c *Client) handleMessage(evt *events.Message) {
@@ -736,19 +737,19 @@ func (c *Client) handleMessage(evt *events.Message) {
 					return
 				}
 			}
-			if containsAny(strings.ToLower(body), "terminar a partida", "encerrar a partida", "encerrar forca", "terminar forca", "parar forca", "parar a forca", "cancelar forca", "fechar forca") {
+			if commands.HasActiveForca(chat.String()) && containsAny(strings.ToLower(body), "terminar a partida", "encerrar a partida", "encerrar forca", "terminar forca", "parar forca", "parar a forca", "cancelar forca", "fechar forca") {
 				if cmd := c.registry.Get("forca"); cmd != nil {
 					c.executeCommand(env, cmd, "forca", []string{"encerrar"}, "encerrar", body)
 					return
 				}
 			}
-			if containsAny(strings.ToLower(body), "dar uma dica", "me da uma dica", "me dá uma dica", "uma dica", "manda uma dica", "quero dica", "me ajuda") {
+			if commands.HasActiveForca(chat.String()) && containsAny(strings.ToLower(body), "dar uma dica", "me da uma dica", "me dá uma dica", "uma dica", "manda uma dica", "quero dica", "me ajuda") {
 				if cmd := c.registry.Get("forca"); cmd != nil {
 					c.executeCommand(env, cmd, "forca", []string{"dica"}, "dica", body)
 					return
 				}
 			}
-			if containsAny(strings.ToLower(body), "dar a resposta", "qual a resposta", "qual é a resposta", "revelar palavra", "qual a palavra", "desisto", "fala a palavra") {
+			if commands.HasActiveForca(chat.String()) && containsAny(strings.ToLower(body), "dar a resposta", "qual a resposta", "qual é a resposta", "revelar palavra", "qual a palavra", "desisto", "fala a palavra") {
 				if cmd := c.registry.Get("forca"); cmd != nil {
 					c.executeCommand(env, cmd, "forca", []string{"resposta"}, "resposta", body)
 					return
