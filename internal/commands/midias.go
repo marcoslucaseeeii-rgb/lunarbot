@@ -369,11 +369,14 @@ func downloadVideoFromURL(ctx *Context, rawURL string) ([]byte, error) {
 			ytdlp = cand
 		}
 	}
-	cmd := exec.Command(ytdlp, "-f", "mp4[filesize<25M]/best[ext=mp4]/best", "--max-filesize", "25M", "-o", outPath, rawURL)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("%v (%s)", err, string(out))
+	if out, err := runYtDlpWithTimeout(ytdlp, "-f", "mp4[filesize<25M]/best[ext=mp4]/best", "--max-filesize", "25M", "-o", outPath, rawURL); err != nil {
+		return nil, fmt.Errorf("%s", ytDlpFailure(out, err))
 	}
-	return os.ReadFile(outPath)
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, fmt.Errorf("o arquivo passa de 25MB")
+	}
+	return data, nil
 }
 
 // detectCrop runs ffmpeg cropdetect to strip baked-in black bars (e.g. TikTok/Reels letterboxing).
@@ -478,6 +481,22 @@ func runFFmpeg(ctx *Context, inData []byte, inExt, outExt string, args []string)
 	return os.ReadFile(outPath)
 }
 
+// drawTextSource grava o texto num arquivo para o drawtext do ffmpeg. Passado
+// direto no filtro, "%", "\" e aspas do usuário quebram ou somem.
+func drawTextSource(ctx *Context, text string) (arg string, cleanup func(), err error) {
+	f, err := os.CreateTemp(filepath.Join(ctx.Config.RootDir, "temp"), "txt_*.txt")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup = func() { _ = os.Remove(f.Name()) }
+	_, werr := f.WriteString(text)
+	if cerr := f.Close(); werr != nil || cerr != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("gravar texto: %v %v", werr, cerr)
+	}
+	return "textfile='" + filepath.ToSlash(f.Name()) + "':expansion=none", cleanup, nil
+}
+
 func registerMidias(r *Registry) {
 	r.Register(&Command{
 		Name: "sticker", Aliases: []string{"s", "fig", "figurinha", "stickerwm"}, Category: "midias",
@@ -535,12 +554,16 @@ func registerMidias(r *Registry) {
 			if ctx.Q == "" {
 				return ctx.Reply("❗ Informe o texto.")
 			}
-			safe := strings.ReplaceAll(ctx.Q, "'", "")
+			textArg, cleanup, err := drawTextSource(ctx, ctx.Q)
+			if err != nil {
+				return ctx.Reply("❌ Erro ao preparar o texto.")
+			}
+			defer cleanup()
 			id := fmt.Sprintf("%d", time.Now().UnixNano())
 			outPath := filepath.Join(ctx.Config.RootDir, "temp", "stxt_"+id+".webp")
 			defer os.Remove(outPath)
 			cmd := exec.Command("ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=512x512:d=1",
-				"-vf", fmt.Sprintf("drawtext=text='%s':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2", safe),
+				"-vf", fmt.Sprintf("drawtext=%s:fontcolor=white:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2", textArg),
 				"-frames:v", "1", "-vcodec", "libwebp", outPath)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return ctx.Reply("❌ Erro: " + string(out))
@@ -636,12 +659,26 @@ func registerMidias(r *Registry) {
 				return ctx.Reply("❗ Envie ou responda uma imagem.")
 			}
 			parts := strings.SplitN(ctx.Q, "|", 2)
-			top := strings.ReplaceAll(strings.TrimSpace(parts[0]), "'", "")
-			bot := ""
-			if len(parts) > 1 {
-				bot = strings.ReplaceAll(strings.TrimSpace(parts[1]), "'", "")
+			var filters []string
+			for i, line := range parts {
+				if line = strings.TrimSpace(line); line == "" {
+					continue
+				}
+				textArg, cleanup, err := drawTextSource(ctx, line)
+				if err != nil {
+					return ctx.Reply("❌ Erro ao preparar o texto.")
+				}
+				defer cleanup()
+				y := "20"
+				if i == 1 {
+					y = "h-th-20"
+				}
+				filters = append(filters, fmt.Sprintf("drawtext=%s:fontcolor=white:borderw=3:fontsize=40:x=(w-text_w)/2:y=%s", textArg, y))
 			}
-			vf := fmt.Sprintf("drawtext=text='%s':fontcolor=white:borderw=3:fontsize=40:x=(w-text_w)/2:y=20,drawtext=text='%s':fontcolor=white:borderw=3:fontsize=40:x=(w-text_w)/2:y=h-th-20", top, bot)
+			if len(filters) == 0 {
+				return ctx.Reply("❗ Use: `.meme texto de cima | texto de baixo`")
+			}
+			vf := strings.Join(filters, ",")
 			out, err := runFFmpeg(ctx, data, "jpg", "jpg", []string{"-vf", vf})
 			if err != nil {
 				return ctx.Reply("❌ Erro: " + err.Error())
@@ -653,7 +690,7 @@ func registerMidias(r *Registry) {
 	r.Register(&Command{
 		Name: "removebg", Category: "midias", Description: "Remove fundo (requer API externa)",
 		Execute: func(ctx *Context) error {
-			return ctx.Reply("⚠️ Configure `REMOVEBG_API_KEY` para usar remoção de fundo.")
+			return ctx.Reply("🚧 A remoção de fundo ainda não está disponível.")
 		},
 	})
 
