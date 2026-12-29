@@ -646,7 +646,8 @@ func (c *Client) handleMessage(evt *events.Message) {
 			}
 			return c.SendText(j, text)
 		}
-		if reply, ok := commands.GarticGuessHandler(chat.String(), permSender.String(), evt.Info.PushName, body, send); ok {
+		award := func(jid string, points int64) { c.db.AddGarticPoints(chat.String(), jid, points) }
+		if reply, ok := commands.GarticGuessHandler(chat.String(), permSender.String(), evt.Info.PushName, body, send, award); ok {
 			_ = c.SendText(chat, reply)
 			return
 		}

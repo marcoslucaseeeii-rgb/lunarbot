@@ -80,15 +80,47 @@ func (d *DB) SaveScopedUser(scope string, u *User) error {
 	return err
 }
 
+// UpdateScopedUser reads a user, applies fn and saves the result as one step, so
+// messages handled in parallel cannot overwrite each other's changes. fn returns
+// false to leave the row untouched, and must not call other economy methods.
+func (d *DB) UpdateScopedUser(scope, jid string, fn func(u *User) bool) *User {
+	d.ecoMu.Lock()
+	defer d.ecoMu.Unlock()
+	u := d.GetScopedUser(scope, jid)
+	if fn(u) {
+		_ = d.SaveScopedUser(scope, u)
+	}
+	return u
+}
+
+// UpdateScopedUsers is UpdateScopedUser for two people at once (marriage, duel).
+// When both addresses belong to the same identity, fn gets the same pointer.
+func (d *DB) UpdateScopedUsers(scope, jidA, jidB string, fn func(a, b *User) bool) {
+	d.ecoMu.Lock()
+	defer d.ecoMu.Unlock()
+	a := d.GetScopedUser(scope, jidA)
+	b := a
+	if d.resolveIdentity(jidB) != a.JID {
+		b = d.GetScopedUser(scope, jidB)
+	}
+	if !fn(a, b) {
+		return
+	}
+	_ = d.SaveScopedUser(scope, a)
+	if b != a {
+		_ = d.SaveScopedUser(scope, b)
+	}
+}
+
 // AddScopedCoins credits/debits coins within one scope and returns the balance.
 func (d *DB) AddScopedCoins(scope, jid string, amount int64) int64 {
-	u := d.GetScopedUser(scope, jid)
-	u.Coins += amount
-	if u.Coins < 0 {
-		u.Coins = 0
-	}
-	_ = d.SaveScopedUser(scope, u)
-	return u.Coins
+	return d.UpdateScopedUser(scope, jid, func(u *User) bool {
+		u.Coins += amount
+		if u.Coins < 0 {
+			u.Coins = 0
+		}
+		return true
+	}).Coins
 }
 
 // SpendScopedCoins deducts only if the scope balance covers it, atomically.
@@ -98,6 +130,8 @@ func (d *DB) SpendScopedCoins(scope, jid string, amount int64) (int64, bool) {
 	if amount <= 0 {
 		return d.GetScopedUser(scope, jid).Coins, true
 	}
+	d.ecoMu.Lock()
+	defer d.ecoMu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	res, err := d.exec(`UPDATE economy SET coins = coins - ? WHERE scope_id = ? AND jid = ? AND coins >= ?`, amount, scope, jid, amount)
@@ -115,20 +149,21 @@ func (d *DB) SpendScopedCoins(scope, jid string, amount int64) (int64, bool) {
 
 // AddScopedXP adds XP within one scope, applying level-ups, and returns them.
 func (d *DB) AddScopedXP(scope, jid string, amount int64, base int64, mult float64) (leveled bool, newLevel int64) {
-	u := d.GetScopedUser(scope, jid)
-	u.XP += amount
-	// Bounded loop: a bad config (base<=0, mult<=1) or an overflowed
-	// requirement must never spin a worker forever.
-	for i := 0; i < 1000; i++ {
-		need := XPForLevel(u.Level, base, mult)
-		if need <= 0 || u.XP < need {
-			break
+	u := d.UpdateScopedUser(scope, jid, func(u *User) bool {
+		u.XP += amount
+		// Bounded loop: a bad config (base<=0, mult<=1) or an overflowed
+		// requirement must never spin a worker forever.
+		for i := 0; i < 1000; i++ {
+			need := XPForLevel(u.Level, base, mult)
+			if need <= 0 || u.XP < need {
+				break
+			}
+			u.XP -= need
+			u.Level++
+			leveled = true
 		}
-		u.XP -= need
-		u.Level++
-		leveled = true
-	}
-	_ = d.SaveScopedUser(scope, u)
+		return true
+	})
 	return leveled, u.Level
 }
 
@@ -138,10 +173,11 @@ func (d *DB) SetScopedLevel(scope, jid string, level int64) {
 	if level < 1 {
 		level = 1
 	}
-	u := d.GetScopedUser(scope, jid)
-	u.Level = level
-	u.XP = 0
-	_ = d.SaveScopedUser(scope, u)
+	d.UpdateScopedUser(scope, jid, func(u *User) bool {
+		u.Level = level
+		u.XP = 0
+		return true
+	})
 }
 
 // TopScopedUsers lists the ranking for one scope only.

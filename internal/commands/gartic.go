@@ -163,9 +163,20 @@ func garticScoreText(g *garticGame) string {
 	return sb.String()
 }
 
+// garticNext starts the next round, or closes the match after the last one.
+func garticNext(gid string, g *garticGame, send func(jid, text string) error) string {
+	if g.Round >= g.MaxRounds {
+		ranking := garticScoreText(g)
+		delete(garticGames, gid)
+		return "🏁 *Fim de partida!*\n" + ranking + "\nUse *.gartic 1* e *.gartic entrar* para jogar de novo."
+	}
+	return garticStartRound(g, send)
+}
+
 // GarticGuessHandler is called by the bot handler for plain messages while a
-// game is active. send delivers private messages (secret word).
-func GarticGuessHandler(group, user, name, body string, send func(jid, text string) error) (string, bool) {
+// game is active. send delivers private messages (secret word) and award stores
+// points for .garticrank.
+func GarticGuessHandler(group, user, name, body string, send func(jid, text string) error, award func(jid string, points int64)) (string, bool) {
 	garticMu.Lock()
 	defer garticMu.Unlock()
 	g := garticGames[group]
@@ -186,7 +197,7 @@ func GarticGuessHandler(group, user, name, body string, send func(jid, text stri
 	// Timed out: close the round before judging.
 	if time.Now().After(g.Deadline) {
 		old := g.Word
-		next := garticStartRound(g, send)
+		next := garticNext(group, g, send)
 		return fmt.Sprintf("⏰ Tempo esgotado! A palavra era *%s*.\n\n%s", old, next), true
 	}
 	if !garticMatch(body, g.Word) {
@@ -197,14 +208,13 @@ func GarticGuessHandler(group, user, name, body string, send func(jid, text stri
 	g.Points[user] += garticPointsHit
 	g.Points[g.Drawer] += garticPointsDraw
 	g.LastActive = time.Now()
+	if award != nil {
+		award(user, garticPointsHit)
+		award(g.Drawer, garticPointsDraw)
+	}
 	correct := fmt.Sprintf("✅ *%s* acertou! Era *%s*. +%d pts (desenhista +%d pts).",
 		g.Players[user], g.Word, garticPointsHit, garticPointsDraw)
-	if g.Round >= g.MaxRounds {
-		ranking := garticScoreText(g)
-		delete(garticGames, group)
-		return correct + "\n\n🏁 *Fim de partida!*\n" + ranking + "\nUse *.gartic 1* e *.gartic entrar* para jogar de novo.", true
-	}
-	return correct + "\n\n" + garticStartRound(g, send), true
+	return correct + "\n\n" + garticNext(group, g, send), true
 }
 
 func garticSendFunc(ctx *Context) func(jid, text string) error {
@@ -288,8 +298,13 @@ func registerGartic(r *Registry) {
 				}
 				return ctx.Reply("Você já está na partida.")
 			case "sair", "leave":
+				wasDrawing := g.Word != "" && g.Drawer == ctx.PermSender.String()
 				if garticLeave(g, ctx.PermSender.String()) {
-					return ctx.Reply(fmt.Sprintf("👋 *%s* saiu do Gartic.", ctx.PushName))
+					msg := fmt.Sprintf("👋 *%s* saiu do Gartic.", ctx.PushName)
+					if wasDrawing && len(g.Players) >= 2 {
+						msg += "\n\n" + garticNext(gid, g, garticSendFunc(ctx))
+					}
+					return ctx.Reply(msg)
 				}
 				return ctx.Reply("Você não está na partida.")
 			case "iniciar", "start":
@@ -314,7 +329,11 @@ func registerGartic(r *Registry) {
 				if ctx.PermSender.String() != g.Drawer {
 					return ctx.Reply("🔒 Só quem está desenhando pode ver a palavra.")
 				}
-				return ctx.Reply(fmt.Sprintf("🎨 Sua palavra: *%s* (categoria: %s)", g.Word, g.Category))
+				// Gartic runs in groups: the word can only go to the private chat.
+				if err := garticSendFunc(ctx)(g.Drawer, fmt.Sprintf("🎨 Sua palavra: *%s* (categoria: %s)", g.Word, g.Category)); err != nil {
+					return ctx.Reply("❌ Não consegui te mandar a palavra no privado.")
+				}
+				return ctx.Reply("📩 Mandei sua palavra no privado.")
 			case "pular", "skip":
 				if !ctx.IsAdmin && !ctx.IsDono && ctx.PermSender.String() != g.Drawer {
 					return ctx.Reply("🔒 Apenas admin ou o desenhista podem pular.")
@@ -323,7 +342,7 @@ func registerGartic(r *Registry) {
 					return ctx.Reply("❗ Nenhuma rodada ativa.")
 				}
 				old := g.Word
-				return ctx.Reply(fmt.Sprintf("⏭️ Rodada pulada. A palavra era *%s*.\n\n%s", old, garticStartRound(g, garticSendFunc(ctx))))
+				return ctx.Reply(fmt.Sprintf("⏭️ Rodada pulada. A palavra era *%s*.\n\n%s", old, garticNext(gid, g, garticSendFunc(ctx))))
 			case "pontos", "placar", "ranking":
 				return ctx.Reply("🏆 *Placar do Gartic*\n" + garticScoreText(g))
 			case "ajuda", "help":

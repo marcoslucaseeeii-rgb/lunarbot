@@ -53,6 +53,7 @@ type LunarMessage struct {
 type DB struct {
 	sql              *sql.DB
 	mu               sync.RWMutex
+	ecoMu            sync.Mutex // serializes economy read-modify-write; taken before mu
 	isPostgres       bool
 	historyTrimCount int // trim the oversized history table only every N inserts
 }

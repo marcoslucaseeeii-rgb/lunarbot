@@ -389,17 +389,23 @@ func registerUtilidades(r *Registry) {
 	r.Register(&Command{
 		Name: "daily", Category: "utilidades", Description: "Resgata recompensa diária",
 		Execute: func(ctx *Context) error {
-			u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.Sender.String())
 			now := time.Now().UnixMilli()
 			cd := int64(24 * time.Hour / time.Millisecond)
-			if now-u.Daily < cd {
-				rem := time.Duration(cd-(now-u.Daily)) * time.Millisecond
+			var reward int64
+			var rem time.Duration
+			u := ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.Sender.String(), func(u *db.User) bool {
+				if now-u.Daily < cd {
+					rem = time.Duration(cd-(now-u.Daily)) * time.Millisecond
+					return false
+				}
+				reward = int64(randInt(int(ctx.Config.Moeda.DailyMin), int(ctx.Config.Moeda.DailyMax)))
+				u.Coins += reward
+				u.Daily = now
+				return true
+			})
+			if rem > 0 {
 				return ctx.Reply(fmt.Sprintf("⏳ Você já resgatou hoje! Volte em *%s*.", rem.Round(time.Minute)))
 			}
-			reward := int64(randInt(int(ctx.Config.Moeda.DailyMin), int(ctx.Config.Moeda.DailyMax)))
-			u.Coins += reward
-			u.Daily = now
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
 			return ctx.Reply(fmt.Sprintf("🎁 Você resgatou *%d %s* %s!\n💰 Novo saldo: *%d*", reward, ctx.Config.Moeda.Nome, ctx.Config.Moeda.Simbolo, u.Coins))
 		},
 	})
@@ -533,13 +539,19 @@ func registerUtilidades(r *Registry) {
 			if !ok {
 				return ctx.Reply("❗ Item inválido.")
 			}
-			u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.Sender.String())
-			if u.Coins < it.price {
+			bought := false
+			ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.Sender.String(), func(u *db.User) bool {
+				if u.Coins < it.price {
+					return false
+				}
+				u.Coins -= it.price
+				u.Inventory = append(u.Inventory, it.name)
+				bought = true
+				return true
+			})
+			if !bought {
 				return ctx.Reply(fmt.Sprintf("❌ Saldo insuficiente! Precisa de *%d*.", it.price))
 			}
-			u.Coins -= it.price
-			u.Inventory = append(u.Inventory, it.name)
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
 			if ctx.Args[0] == "4" {
 				_ = ctx.DB.AddPremium(ctx.Sender.String(), 1)
 			}
@@ -547,16 +559,21 @@ func registerUtilidades(r *Registry) {
 		},
 	})
 
+	var workMu sync.Mutex
 	workCooldown := make(map[string]time.Time)
 	r.Register(&Command{
 		Name: "trabalhar", Aliases: []string{"work"}, Category: "utilidades", Description: "Trabalha e ganha LunarCoins (1h cooldown)",
 		Execute: func(ctx *Context) error {
 			key := ctx.Sender.String()
-			if last, ok := workCooldown[key]; ok && time.Since(last) < time.Hour {
+			workMu.Lock()
+			last, ok := workCooldown[key]
+			if ok && time.Since(last) < time.Hour {
+				workMu.Unlock()
 				rem := (time.Hour - time.Since(last)).Round(time.Minute)
 				return ctx.Reply(fmt.Sprintf("⏳ Descanse um pouco! Volte em *%s*.", rem))
 			}
 			workCooldown[key] = time.Now()
+			workMu.Unlock()
 			earned := int64(randInt(30, 95))
 			bal := ctx.DB.AddScopedCoins(ctx.ScopeID, key, earned)
 			jobs := []string{"fez freela de dev", "editou vídeo pro TikTok", "entregou açaí", "moderou o grupo", "vendeu figurinha rara"}
@@ -586,12 +603,10 @@ func registerUtilidades(r *Registry) {
 			if amount <= 0 {
 				return ctx.Reply("❗ Informe um valor válido.")
 			}
-			u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.Sender.String())
-			if u.Coins < amount {
+			if _, ok := ctx.DB.SpendScopedCoins(ctx.ScopeID, ctx.Sender.String(), amount); !ok {
+				u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.Sender.String())
 				return ctx.Reply(fmt.Sprintf("❌ Saldo insuficiente! Você tem *%d*.", u.Coins))
 			}
-			u.Coins -= amount
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
 			ctx.DB.AddScopedCoins(ctx.ScopeID, target.String(), amount)
 			return ctx.Bot.SendText(ctx.From, fmt.Sprintf("💸 %s transferiu *%d %s* para %s!", mentionTag(ctx.Sender), amount, ctx.Config.Moeda.Simbolo, mentionTag(target)), ctx.Sender.String(), target.String())
 		},

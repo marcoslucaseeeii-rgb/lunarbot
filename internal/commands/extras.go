@@ -2,6 +2,7 @@ package commands
 
 import (
 	"fmt"
+	"nyxbot-go/internal/db"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -157,13 +158,19 @@ func registerExtras(r *Registry) {
 					}
 					now := time.Now().UnixMilli()
 					botJIDStr := botID.String()
-					uBot := ctx.DB.GetScopedUser(ctx.ScopeID, botJIDStr)
-					u1.Spouse = botJIDStr
-					u1.MarriedAt = now
-					uBot.Spouse = senderPN.String()
-					uBot.MarriedAt = now
-					_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u1)
-					_ = ctx.DB.SaveScopedUser(ctx.ScopeID, uBot)
+					married := false
+					ctx.DB.UpdateScopedUsers(ctx.ScopeID, senderPN.String(), botJIDStr, func(u, uBot *db.User) bool {
+						if u.Spouse != "" {
+							return false
+						}
+						u.Spouse, u.MarriedAt = botJIDStr, now
+						uBot.Spouse, uBot.MarriedAt = senderPN.String(), now
+						married = true
+						return true
+					})
+					if !married {
+						return ctx.Reply("💍 Você já está casado(a)!")
+					}
 					img, err := renderCasamentoCard(ctx.Config.RootDir, "@"+senderPN.User, "@"+botID.User, 100, fetchAvatar(ctx, senderPN), fetchAvatar(ctx, botID))
 					cap := fmt.Sprintf("💖 *ACEITO SIM, MEU DONO!*\n%s & %s oficializaram o casamento! 💍", mentionTag(senderPN), mentionTag(botID))
 					if err := sendCard(ctx, img, err, cap, senderPN.String(), botJIDStr); err != nil {
@@ -206,14 +213,23 @@ func registerExtras(r *Registry) {
 			}
 			_ = matchedKey
 			now := time.Now().UnixMilli()
-			u1 := ctx.DB.GetScopedUser(ctx.ScopeID, from)
-			u2 := ctx.DB.GetScopedUser(ctx.ScopeID, senderPN.String())
-			u1.Spouse = senderPN.String()
-			u1.MarriedAt = now
-			u2.Spouse = from
-			u2.MarriedAt = now
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u1)
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u2)
+			refusal := ""
+			ctx.DB.UpdateScopedUsers(ctx.ScopeID, from, senderPN.String(), func(u1, u2 *db.User) bool {
+				if u2.Spouse != "" {
+					refusal = "💍 Você já está casado(a)! Use *" + ctx.Prefix + "divorcio* antes."
+					return false
+				}
+				if u1.Spouse != "" {
+					refusal = "💔 Quem te pediu já se casou com outra pessoa."
+					return false
+				}
+				u1.Spouse, u1.MarriedAt = senderPN.String(), now
+				u2.Spouse, u2.MarriedAt = from, now
+				return true
+			})
+			if refusal != "" {
+				return ctx.Reply(refusal)
+			}
 			fromJID, _ := types.ParseJID(from)
 			img, err := renderCasamentoCard(ctx.Config.RootDir, "@"+fromJID.User, "@"+senderPN.User, 100, fetchAvatar(ctx, fromJID), fetchAvatar(ctx, senderPN))
 			cap := fmt.Sprintf("💖 *FELICIDADES AOS NOIVOS!*\n%s & %s oficializaram o casamento! 💍", mentionTag(fromJID), mentionTag(senderPN))
@@ -233,13 +249,14 @@ func registerExtras(r *Registry) {
 			if u.Spouse == "" {
 				return ctx.Reply("❌ Você não está casado(a).")
 			}
-			ex := ctx.DB.GetScopedUser(ctx.ScopeID, u.Spouse)
-			ex.Spouse = ""
-			ex.MarriedAt = 0
-			u.Spouse = ""
-			u.MarriedAt = 0
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, ex)
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
+			ctx.DB.UpdateScopedUsers(ctx.ScopeID, ctx.Sender.String(), u.Spouse, func(me, ex *db.User) bool {
+				// Only free the ex if they are still married to this person.
+				if ex.Spouse == me.JID {
+					ex.Spouse, ex.MarriedAt = "", 0
+				}
+				me.Spouse, me.MarriedAt = "", 0
+				return true
+			})
 			return ctx.Reply("💔 Divórcio concluído.")
 		},
 	})

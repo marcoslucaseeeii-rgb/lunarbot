@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"nyxbot-go/internal/db"
 	"os"
 	"sort"
 	"strconv"
@@ -35,7 +36,20 @@ var (
 		Errors  int
 	})
 	velhaGames = make(map[string]*velhaGame)
+	quizAns    = make(map[string]string)
 )
+
+// claimGame ends a chat's round only if it still holds answer, so two correct
+// guesses handled in parallel pay a single prize.
+func claimGame[V comparable](games map[string]V, chat string, answer V) bool {
+	gameMu.Lock()
+	defer gameMu.Unlock()
+	if current, ok := games[chat]; !ok || current != answer {
+		return false
+	}
+	delete(games, chat)
+	return true
+}
 
 func fetchAIForcaWord(tema, avoid string) string {
 	groqKey := strings.TrimSpace(os.Getenv("GROQ_API_KEY"))
@@ -223,50 +237,57 @@ func registerJogos(r *Registry) {
 					bet = v
 				}
 			}
-			u := ctx.DB.GetScopedUser(ctx.ScopeID, ctx.Sender.String())
-			if u.Coins < bet {
+			syms := []string{"🍒", "🍋", "🍇", "💎", "7️⃣", "🔔"}
+			names := []string{"Cereja", "Limão", "Uva", "Diamante", "7", "Sino"}
+			var ia, ib, ic int
+			var msg string
+			accent := colRose
+			played := false
+			u := ctx.DB.UpdateScopedUser(ctx.ScopeID, ctx.Sender.String(), func(u *db.User) bool {
+				if u.Coins < bet {
+					return false
+				}
+				played = true
+				ia, ib, ic = randInt(0, 5), randInt(0, 5), randInt(0, 5)
+				usedClover := false
+				if ia != ib && ib != ic && ia != ic {
+					if newInv, ok := consumeInventoryItem(u.Inventory, "Trevo"); ok {
+						u.Inventory = newInv
+						usedClover = true
+						ia, ib, ic = randInt(0, 5), randInt(0, 5), randInt(0, 5)
+					}
+				}
+				var delta int64
+				if ia == ib && ib == ic {
+					delta = bet * 4
+					u.Wins++
+					msg = fmt.Sprintf("🎰 *JACKPOT!* Ganhou *+%d %s*!", delta, ctx.Config.Moeda.Simbolo)
+					accent = colEmerald
+				} else if ia == ib || ib == ic || ia == ic {
+					delta = bet
+					u.Wins++
+					msg = fmt.Sprintf("🎰 *Dupla!* Ganhou *+%d %s*!", delta, ctx.Config.Moeda.Simbolo)
+					accent = colAmber
+				} else {
+					delta = -bet
+					u.Losses++
+					msg = fmt.Sprintf("🎰 *Perdeu!* -%d %s", bet, ctx.Config.Moeda.Simbolo)
+				}
+				if usedClover {
+					msg = "🍀 *Trevo da Sorte usado!* " + msg
+				}
+				u.Coins += delta
+				if u.Coins < 0 {
+					u.Coins = 0
+				}
+				return true
+			})
+			if !played {
 				cap := fmt.Sprintf("❌ Saldo insuficiente! Você tem *%d*.", u.Coins)
 				img, err := renderGameCard("CASSINO SLOT", "Saldo insuficiente", []string{fmt.Sprintf("Você tem %d %s (aposta mínima: %d).", u.Coins, ctx.Config.Moeda.Simbolo, bet)}, colRose)
 				return sendCard(ctx, img, err, cap)
 			}
-			syms := []string{"🍒", "🍋", "🍇", "💎", "7️⃣", "🔔"}
-			names := []string{"Cereja", "Limão", "Uva", "Diamante", "7", "Sino"}
-			ia, ib, ic := randInt(0, 5), randInt(0, 5), randInt(0, 5)
-			usedClover := false
-			if ia != ib && ib != ic && ia != ic {
-				if newInv, ok := consumeInventoryItem(u.Inventory, "Trevo"); ok {
-					u.Inventory = newInv
-					usedClover = true
-					ia, ib, ic = randInt(0, 5), randInt(0, 5), randInt(0, 5)
-				}
-			}
 			a, b, c := syms[ia], syms[ib], syms[ic]
-			var delta int64
-			var msg string
-			accent := colRose
-			if a == b && b == c {
-				delta = bet * 4
-				u.Wins++
-				msg = fmt.Sprintf("🎰 *JACKPOT!* Ganhou *+%d %s*!", delta, ctx.Config.Moeda.Simbolo)
-				accent = colEmerald
-			} else if a == b || b == c || a == c {
-				delta = bet
-				u.Wins++
-				msg = fmt.Sprintf("🎰 *Dupla!* Ganhou *+%d %s*!", delta, ctx.Config.Moeda.Simbolo)
-				accent = colAmber
-			} else {
-				delta = -bet
-				u.Losses++
-				msg = fmt.Sprintf("🎰 *Perdeu!* -%d %s", bet, ctx.Config.Moeda.Simbolo)
-			}
-			if usedClover {
-				msg = "🍀 *Trevo da Sorte usado!* " + msg
-			}
-			u.Coins += delta
-			if u.Coins < 0 {
-				u.Coins = 0
-			}
-			_ = ctx.DB.SaveScopedUser(ctx.ScopeID, u)
 			cap := fmt.Sprintf("[ %s | %s | %s ]\n\n%s\n💰 Saldo: *%d*", a, b, c, msg, u.Coins)
 			img, err := renderGameCard("CASSINO SLOT", fmt.Sprintf("[ %s | %s | %s ]", names[ia], names[ib], names[ic]), []string{msg, fmt.Sprintf("Saldo atual: %d %s", u.Coins, ctx.Config.Moeda.Simbolo)}, accent)
 			return sendCard(ctx, img, err, cap)
@@ -295,9 +316,9 @@ func registerJogos(r *Registry) {
 				return ctx.Reply("❗ Informe um número.")
 			}
 			if guess == target {
-				gameMu.Lock()
-				delete(adivinhaAns, chat)
-				gameMu.Unlock()
+				if !claimGame(adivinhaAns, chat, target) {
+					return ctx.Reply("⏱️ Alguém acertou primeiro!")
+				}
 				ctx.DB.AddScopedCoins(ctx.ScopeID, ctx.Sender.String(), 50)
 				cap := fmt.Sprintf("🎉 *ACERTOU!* Era *%d*! Você ganhou *+50 %s*!", target, ctx.Config.Moeda.Simbolo)
 				img, err := renderGameCard("ADIVINHA", fmt.Sprintf("Acertou! Era %d", target), []string{"Recompensa: +50 " + ctx.Config.Moeda.Simbolo}, colEmerald)
@@ -332,9 +353,9 @@ func registerJogos(r *Registry) {
 				return ctx.Reply("❗ Informe um número.")
 			}
 			if guess == ans {
-				gameMu.Lock()
-				delete(mathAns, chat)
-				gameMu.Unlock()
+				if !claimGame(mathAns, chat, ans) {
+					return ctx.Reply("⏱️ Alguém acertou primeiro!")
+				}
 				ctx.DB.AddScopedCoins(ctx.ScopeID, ctx.Sender.String(), 30)
 				cap := fmt.Sprintf("✅ Correto! *+30 %s*", ctx.Config.Moeda.Simbolo)
 				img, err := renderGameCard("MATH QUIZ", fmt.Sprintf("Correto! Resposta: %d", ans), []string{"+30 " + ctx.Config.Moeda.Simbolo}, colEmerald)
@@ -368,9 +389,9 @@ func registerJogos(r *Registry) {
 			}
 			gameMu.Unlock()
 			if strings.EqualFold(ctx.Q, ans) {
-				gameMu.Lock()
-				delete(anagramAns, chat)
-				gameMu.Unlock()
+				if !claimGame(anagramAns, chat, ans) {
+					return ctx.Reply("⏱️ Alguém acertou primeiro!")
+				}
 				ctx.DB.AddScopedCoins(ctx.ScopeID, ctx.Sender.String(), 40)
 				cap := fmt.Sprintf("🎉 Acertou! Era *%s* (+40 %s)", ans, ctx.Config.Moeda.Simbolo)
 				img, err := renderGameCard("ANAGRAMA", "Acertou: "+ans, []string{"+40 " + ctx.Config.Moeda.Simbolo}, colEmerald)
@@ -395,15 +416,15 @@ func registerJogos(r *Registry) {
 			if qLower == "dica" {
 				gameMu.Lock()
 				st, ok := forcaState[chat]
-				gameMu.Unlock()
-				if !ok {
-					return ctx.Reply("❗ Nenhuma partida de Forca ativa.")
-				}
 				var missing []rune
 				for _, ch := range st.Word {
 					if !st.Guessed[ch] {
 						missing = append(missing, ch)
 					}
+				}
+				gameMu.Unlock()
+				if !ok {
+					return ctx.Reply("❗ Nenhuma partida de Forca ativa.")
 				}
 				if len(missing) == 0 {
 					return ctx.Reply("🎉 A palavra já está quase completa!")
@@ -489,7 +510,11 @@ func registerJogos(r *Registry) {
 				img, err := renderForcaCard(mask, st.Errors, 6, used, "Use .forca <letra> para jogar")
 				return sendCard(ctx, img, err, "🪢 *Jogo da Forca iniciado!*\n"+renderForca(st.Word, st.Guessed, st.Errors))
 			}
-			ch := []rune(strings.ToUpper(ctx.Args[0]))[0]
+			// Words are stored without accents: "é" must count as "E".
+			ch := []rune(strings.ToUpper(stripAccentsForca(strings.ToLower(ctx.Args[0]))))[0]
+			if ch < 'A' || ch > 'Z' {
+				return ctx.Reply("❗ Mande uma letra de A a Z.")
+			}
 			if !st.Guessed[ch] {
 				st.Guessed[ch] = true
 				if !strings.ContainsRune(st.Word, ch) {
@@ -517,17 +542,37 @@ func registerJogos(r *Registry) {
 	})
 
 	r.Register(&Command{
-		Name: "quiz", Category: "jogos", Description: "Pergunta de conhecimentos gerais",
+		Name: "quiz", Category: "jogos", Description: "Pergunta de conhecimentos gerais (.quiz <resposta>)",
 		Execute: func(ctx *Context) error {
 			qs := []struct{ q, a string }{
 				{"Qual linguagem foi criada pelo Google em 2009?", "Go"},
 				{"Qual o maior planeta do sistema solar?", "Júpiter"},
 				{"Em que ano o homem pisou na Lua?", "1969"},
 			}
-			p := qs[randInt(0, len(qs)-1)]
-			cap := fmt.Sprintf("❓ *QUIZ:* %s\n\n||Resposta: %s||", p.q, p.a)
-			img, err := renderGameCard("QUIZ", "Conhecimentos Gerais", []string{p.q, "(Resposta oculta na legenda)"}, colAmber)
-			return sendCard(ctx, img, err, cap)
+			// WhatsApp has no spoiler text, so the answer stays here until asked.
+			chat := ctx.From.String()
+			gameMu.Lock()
+			ans, pending := quizAns[chat]
+			if !pending || ctx.Q == "" {
+				p := qs[randInt(0, len(qs)-1)]
+				quizAns[chat] = p.a
+				gameMu.Unlock()
+				cap := fmt.Sprintf("❓ *QUIZ:* %s\n\nResponda com `.quiz <resposta>` (ou `.quiz desisto`).", p.q)
+				img, err := renderGameCard("QUIZ", "Conhecimentos Gerais", []string{p.q, "Responda com .quiz <resposta>"}, colAmber)
+				return sendCard(ctx, img, err, cap)
+			}
+			gameMu.Unlock()
+			if q := normGuess(ctx.Q); q == "desisto" || q == "resposta" {
+				claimGame(quizAns, chat, ans)
+				return ctx.Reply("📖 A resposta era *" + ans + "*.")
+			}
+			if normGuess(ctx.Q) != normGuess(ans) {
+				return ctx.Reply("❌ Errado! Tente novamente.")
+			}
+			if !claimGame(quizAns, chat, ans) {
+				return ctx.Reply("⏱️ Alguém acertou primeiro!")
+			}
+			return ctx.Reply("🎉 Acertou! Era *" + ans + "*.")
 		},
 	})
 
@@ -584,6 +629,9 @@ func registerJogos(r *Registry) {
 				p2Str := "Lunar"
 				if !isBot {
 					p2Str = ctx.Bot.ResolvePN(target).ToNonAD().String()
+				}
+				if p2Str == senderStr {
+					return ctx.Reply("❗ Você não pode jogar contra si mesmo.")
 				}
 				g = &velhaGame{
 					Board:   [9]string{"1", "2", "3", "4", "5", "6", "7", "8", "9"},

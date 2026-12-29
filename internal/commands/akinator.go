@@ -94,6 +94,7 @@ type akinatorSession struct {
 	Key        string
 	Candidates []int
 	Asked      map[int]bool
+	LastQ      int // question waiting for an answer, -1 when none
 	Guesses    int
 	Pending    int // index in Candidates being guessed, -1 when none
 	Deadline   time.Time
@@ -122,6 +123,7 @@ func akiCreate(group, user string) *akinatorSession {
 		Key:        akiKey(group, user),
 		Candidates: make([]int, len(akinatorChars)),
 		Asked:      make(map[int]bool),
+		LastQ:      -1,
 		Pending:    -1,
 		Deadline:   time.Now().Add(akinatorTTL),
 	}
@@ -190,6 +192,7 @@ func akiPrompt(s *akinatorSession) akiStep {
 		return akiStep{Text: fmt.Sprintf("🤔 Só me resta uma aposta: *%s*? (sim/não)", akinatorChars[s.Candidates[0]].Name)}
 	}
 	s.Asked[qi] = true
+	s.LastQ = qi
 	return akiStep{Text: fmt.Sprintf("❓ *Pergunta %d:* %s\n\nResponda *1* (sim), *2* (não) ou *3* (não sei).\nPara desistir: *.resetaki*", len(s.Asked), akinatorQuestions[qi].Text)}
 }
 
@@ -213,11 +216,12 @@ func akiAnswer(s *akinatorSession, ans int) akiStep {
 		return akiPrompt(s)
 	}
 
-	// Find the last asked question to filter with.
-	last := -1
-	for qi := range s.Asked {
-		if qi > last {
-			last = qi
+	// Filter with the question the player is answering. Questions are picked by
+	// how well they split the candidates, not in list order.
+	last := s.LastQ
+	if last == -1 {
+		for qi := range s.Asked {
+			last = max(last, qi)
 		}
 	}
 	if last == -1 {
