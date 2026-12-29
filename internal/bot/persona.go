@@ -1029,13 +1029,13 @@ func lunarAccessProfile(isDono, isAdmin, isVip, isBotAdmin, isGroup bool) string
 	return strings.Join(profile, "; ")
 }
 
-// classifyTone detects whether the incoming message is neutral/friendly.
-// For those, the reply must stay warm and never turn into an unprovoked jab,
-// regardless of how aggressive the stored conversation history looks.
 // aggressiveWordRE matches whole words only (on accent-folded text): as
 // substrings, "cu" flagged "escuta", "procura" and "cuidado" as insults.
 var aggressiveWordRE = regexp.MustCompile(`\b(merda|porra|caralho|fdp|otario|otaria|idiota|burro|burra|chata|cala a boca|se fuder|bosta|desgraca|filho da puta|cu|bunda|trouxa|imbecil|estupido|estupida)s?\b`)
 
+// classifyTone detects whether the incoming message is neutral/friendly.
+// For those, the reply must stay warm and never turn into an unprovoked jab,
+// regardless of how aggressive the stored conversation history looks.
 func classifyTone(body string) (neutral bool) {
 	lower := strings.ToLower(strings.TrimSpace(body))
 	if lower == "" {
