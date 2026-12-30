@@ -332,8 +332,8 @@ func renderRankCard(rootDir, title string, entries []rankEntry, accent color.RGB
 		}
 	}()
 
-	if len(entries) > 8 {
-		entries = entries[:8]
+	if len(entries) > 10 {
+		entries = entries[:10]
 	}
 
 	var img *image.RGBA
@@ -354,6 +354,28 @@ func renderRankCard(rootDir, title string, entries []rankEntry, accent color.RGB
 		fillRoundedRect(img, 76, 52, w-152, h-104, 22, colCard)
 	}
 
+	// O canvas cresce para caber mais linhas (top 10): sem isso as linhas
+	// extras vazavam por baixo do rodapé.
+	{
+		rowH0, gap0 := 60, 10
+		if len(entries) > 5 {
+			rowH0, gap0 = 42, 6
+		}
+		if len(entries) > 8 {
+			rowH0, gap0 = 34, 5
+		}
+		gaps := 0
+		if len(entries) > 1 {
+			gaps = (len(entries) - 1) * gap0
+		}
+		if neededH := 172 + len(entries)*rowH0 + gaps + 90; neededH > h {
+			grown := image.NewRGBA(image.Rect(0, 0, w, neededH))
+			fillRect(grown, 0, 0, w, neededH, colBG)
+			draw.Draw(grown, grown.Bounds(), img, img.Bounds().Min, draw.Src)
+			img = grown
+			h = neededH
+		}
+	}
 	colGold := color.RGBA{245, 158, 11, 255}
 	colGoldBright := color.RGBA{251, 191, 36, 255}
 	colRowBorder := color.RGBA{180, 105, 18, 255}
@@ -366,6 +388,9 @@ func renderRankCard(rootDir, title string, entries []rankEntry, accent color.RGB
 	rowH, gap, avR := 60, 10, 22
 	if len(entries) > 5 {
 		rowH, gap, avR = 42, 6, 16
+	}
+	if len(entries) > 8 {
+		rowH, gap, avR = 34, 5, 14
 	}
 	y := 172
 	for _, e := range entries {

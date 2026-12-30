@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"nyxbot-go/internal/config"
 
@@ -114,6 +116,11 @@ func looksLikeFemaleName(name string) bool {
 		return false
 	}
 	first := strings.Fields(s)[0]
+	first = strings.TrimLeftFunc(first, func(r rune) bool { return !unicode.IsLetter(r) })
+	first = strings.TrimRightFunc(first, func(r rune) bool { return !unicode.IsLetter(r) })
+	if first == "" {
+		return false
+	}
 	femaleExact := map[string]bool{
 		"bia": true, "ana": true, "karol": true, "carol": true, "andressa": true,
 		"maria": true, "julia": true, "júlia": true, "larissa": true, "camila": true,
@@ -135,6 +142,38 @@ func looksLikeFemaleName(name string) bool {
 	return false
 }
 
+// rankLimitFromQuery entende "top 10"/"10" no argumento do comando de
+// ranking (o ".rankgay top 10" era ignorado e saíam sempre 5). Qualquer
+// outra coisa (tema livre do rankde, por exemplo) mantém o padrão.
+func rankLimitFromQuery(q string, def int) int {
+	var nums []int
+	for _, tok := range strings.Fields(strings.ToLower(q)) {
+		switch tok {
+		case "top", "primeiros", "primeiras", "mostra", "quero", "de", "do", "da", "dos", "das":
+			continue
+		}
+		t := strings.Trim(tok, ",.:;!?")
+		if strings.HasPrefix(t, "top") && len(t) > 3 {
+			t = t[3:]
+		}
+		n, err := strconv.Atoi(t)
+		if err != nil {
+			return def
+		}
+		nums = append(nums, n)
+	}
+	if len(nums) != 1 {
+		return def
+	}
+	if nums[0] < 2 {
+		return 2
+	}
+	if nums[0] > 10 {
+		return 10
+	}
+	return nums[0]
+}
+
 // runZoeiraRank sorteia participantes do grupo e monta um ranking com
 // percentuais aleatórios. statLabel vazio omite o rótulo (usado pelo .topgado).
 func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
@@ -152,7 +191,10 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 		}
 		parts = withoutBot
 	}
-	if strings.EqualFold(title, "gay") {
+	// O filtro é pelo rótulo da estatística: o título do .rankgay é
+	// "RANK GAY", então comparar o título nunca filtrava (Andressa e
+	// so-yon entravam no rank gay).
+	if strings.EqualFold(statLabel, "gay") {
 		onlyMen := make([]types.GroupParticipant, 0, len(parts))
 		for _, p := range parts {
 			nome := ctx.DB.GetUser(p.JID.String()).Nome
@@ -168,6 +210,11 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 						}
 					}
 				}
+			}
+			if nome == "" {
+				// Sem nome no banco/contato (comum em grupo LID), o rótulo do
+				// participante (push name/DisplayName) ainda identifica.
+				nome = participantLabel(ctx, p)
 			}
 			if !looksLikeFemaleName(nome) {
 				onlyMen = append(onlyMen, p)
@@ -202,7 +249,7 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 	shuffled := append(fresh, repeated...)
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("%s *%s DO GRUPO*\n\n", emoji, strings.ToUpper(title)))
-	limit := 5
+	limit := rankLimitFromQuery(ctx.Q, 5)
 	if len(shuffled) < limit {
 		limit = len(shuffled)
 	}
@@ -249,15 +296,21 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 // contato vem antes do DisplayName do grupo: é o nome que o WhatsApp
 // renderiza nas menções da legenda, então card e legenda falam da mesma
 // pessoa com o mesmo nome (antes: "lemoretti" no card, "@so-yon" na legenda).
+// labelHasLetterOrDigit rejeita rótulos só de emoji/símbolos: a fonte do
+// card os apaga e a linha saía em branco (avatar sem nome).
+func labelHasLetterOrDigit(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+}
+
 func participantLabel(ctx *Context, p types.GroupParticipant) string {
 	for _, j := range []types.JID{p.PhoneNumber, p.JID, p.LID} {
 		for _, n := range contactNames(ctx, j) {
-			if n = strings.TrimSpace(n); n != "" {
+			if n = strings.TrimSpace(n); n != "" && labelHasLetterOrDigit(n) {
 				return n
 			}
 		}
 	}
-	if n := strings.TrimSpace(p.DisplayName); n != "" {
+	if n := strings.TrimSpace(p.DisplayName); n != "" && labelHasLetterOrDigit(n) {
 		return n
 	}
 	if !p.PhoneNumber.IsEmpty() {
