@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -499,6 +500,75 @@ func runFFmpeg(ctx *Context, inData []byte, inExt, outExt string, args []string)
 	return os.ReadFile(outPath)
 }
 
+// audioStickerFilter é a cadeia de áudio das figurinhas com áudio:
+// normaliza o volume (alvo -16 LUFS, teto -1.5 dB) para um sticker não
+// estourar/abafar perto dos outros e aplica fade curto no começo e no fim
+// (o areverse faz o fade-out sem precisar saber a duração exata), evitando
+// o estalo no fim do trecho.
+func audioStickerFilter() string {
+	return "loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.03,areverse,afade=t=in:st=0:d=0.25,areverse"
+}
+
+var ffmpegDurationRE = regexp.MustCompile(`Duration: (\d+):(\d+):(\d+(?:\.\d+)?)`)
+
+// parseFFmpegDurationSeconds extrai a duração do stderr do `ffmpeg -i`.
+func parseFFmpegDurationSeconds(stderr string) (float64, bool) {
+	m := ffmpegDurationRE.FindStringSubmatch(stderr)
+	if m == nil {
+		return 0, false
+	}
+	h, _ := strconv.Atoi(m[1])
+	min, _ := strconv.Atoi(m[2])
+	sec, _ := strconv.ParseFloat(m[3], 64)
+	return float64(h*3600+min*60) + sec, true
+}
+
+// probeDurationSeconds descobre a duração da mídia sem decodificar nada.
+func probeDurationSeconds(ctx *Context, inData []byte, inExt string) (float64, bool) {
+	id := fmt.Sprintf("%d", time.Now().UnixNano())
+	inPath := filepath.Join(ctx.Config.RootDir, "temp", "probe_"+id+"."+inExt)
+	defer os.Remove(inPath)
+	if err := os.WriteFile(inPath, inData, 0644); err != nil {
+		return 0, false
+	}
+	out, _ := exec.Command("ffmpeg", "-i", inPath).CombinedOutput()
+	return parseFFmpegDurationSeconds(string(out))
+}
+
+// runFFmpegTwoOutputs roda UM ffmpeg com duas saídas (ex.: webp + ogg do
+// mesmo trecho). Antes cada tentativa de tamanho redecodificava o vídeo e
+// o áudio era extraído numa passagem separada inteira.
+func runFFmpegTwoOutputs(ctx *Context, inData []byte, inExt, out1Ext string, args1 []string, out2Ext string, args2 []string) ([]byte, []byte, error) {
+	id := fmt.Sprintf("%d", time.Now().UnixNano())
+	inPath := filepath.Join(ctx.Config.RootDir, "temp", "in_"+id+"."+inExt)
+	out1Path := filepath.Join(ctx.Config.RootDir, "temp", "out1_"+id+"."+out1Ext)
+	out2Path := filepath.Join(ctx.Config.RootDir, "temp", "out2_"+id+"."+out2Ext)
+	defer os.Remove(inPath)
+	defer os.Remove(out1Path)
+	defer os.Remove(out2Path)
+	if err := os.WriteFile(inPath, inData, 0644); err != nil {
+		return nil, nil, err
+	}
+	fullArgs := []string{"-y", "-i", inPath}
+	fullArgs = append(fullArgs, args1...)
+	fullArgs = append(fullArgs, out1Path)
+	fullArgs = append(fullArgs, args2...)
+	fullArgs = append(fullArgs, out2Path)
+	cmd := exec.Command("ffmpeg", fullArgs...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, nil, fmt.Errorf("ffmpeg: %v (%s)", err, string(out))
+	}
+	b1, err := os.ReadFile(out1Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	b2, err := os.ReadFile(out2Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return b1, b2, nil
+}
+
 // drawTextSource grava o texto num arquivo para o drawtext do ffmpeg. Passado
 // direto no filtro, "%", "\" e aspas do usuário quebram ou somem.
 func drawTextSource(ctx *Context, text string) (arg string, cleanup func(), err error) {
@@ -772,31 +842,47 @@ func registerMidias(r *Registry) {
 				const maxSticker = 480 * 1024
 				crop := detectCrop(ctx, data, "mp4")
 
-				encode := func(seconds, width, qv int) ([]byte, error) {
+				// Uma passagem só: webp animado + áudio normalizado juntos.
+				// Vídeo sem faixa de áudio faz o dual falhar inteiro — nesse
+				// caso refaz só o webp e segue sem som (ogg nil).
+				encode := func(seconds, width, qv int) ([]byte, []byte, error) {
 					filter := fmt.Sprintf("fps=20,scale=%d:%d,setsar=1", width, width)
 					if crop != "" {
 						filter = crop + "," + filter
 					}
-					return runFFmpeg(ctx, data, "mp4", "webp", []string{
-						"-t", fmt.Sprintf("%d", seconds),
+					secs := fmt.Sprintf("%d", seconds)
+					videoArgs := []string{
+						"-t", secs,
 						"-vf", filter,
 						"-vcodec", "libwebp", "-lossless", "0", "-compression_level", "2",
 						"-q:v", fmt.Sprintf("%d", qv), "-loop", "0", "-an",
+					}
+					webp, ogg, err := runFFmpegTwoOutputs(ctx, data, "mp4", "webp", videoArgs, "ogg", []string{
+						"-t", secs, "-vn", "-af", audioStickerFilter(),
+						"-c:a", "libopus", "-b:a", "64k", "-ac", "1", "-ar", "48000",
 					})
+					if err == nil {
+						return webp, ogg, nil
+					}
+					silent, serr := runFFmpeg(ctx, data, "mp4", "webp", videoArgs)
+					if serr != nil {
+						return nil, nil, err
+					}
+					return silent, nil, nil
 				}
 
 				clipSecs := 20
 				if strings.Contains(strings.ToLower(ctx.Q+" "+ctx.Body), "qualidade") {
 					clipSecs = 6
 				}
-				var webp []byte
+				var webp, ogg []byte
 				fits := false
 				for _, a := range attempts {
-					out, err := encode(clipSecs, a.width, a.qv)
+					out, audioOut, err := encode(clipSecs, a.width, a.qv)
 					if err != nil {
 						return ctx.Reply("❌ Erro ao gerar figurinha: " + err.Error())
 					}
-					webp = out
+					webp, ogg = out, audioOut
 					if len(webp) <= maxSticker {
 						fits = true
 						break
@@ -814,11 +900,11 @@ func registerMidias(r *Registry) {
 					}
 					clipSecs = est
 					for _, a := range attempts {
-						out, err := encode(clipSecs, a.width, a.qv)
+						out, audioOut, err := encode(clipSecs, a.width, a.qv)
 						if err != nil {
 							return ctx.Reply("❌ Erro ao gerar figurinha: " + err.Error())
 						}
-						webp = out
+						webp, ogg = out, audioOut
 						if len(webp) <= maxSticker {
 							fits = true
 							break
@@ -831,8 +917,7 @@ func registerMidias(r *Registry) {
 				if !fits {
 					return ctx.Reply("❌ Não consegui compactar esse vídeo em figurinha. Tenta outro trecho.")
 				}
-				ogg, err := runFFmpeg(ctx, data, "mp4", "ogg", []string{"-t", fmt.Sprintf("%d", clipSecs), "-vn", "-c:a", "libopus", "-b:a", "64k", "-ac", "1", "-ar", "48000"})
-				if err != nil {
+				if len(ogg) == 0 {
 					logErr("SendSticker", ctx.SendSticker(webp))
 					return ctx.Reply("⚠️ Figurinha enviada sem áudio (o vídeo não possui faixa de áudio válida).")
 				}
@@ -853,11 +938,25 @@ func registerMidias(r *Registry) {
 				{256, 24, 38},
 				{256, 20, 30},
 			}
+			// A waveform dura o áudio inteiro (até 30s): com 6s fixos o
+			// desenho acabava e repetia enquanto o som continuava outro.
+			// Áudio longo usa menos fps para caber no mesmo orçamento.
+			waveSecs := 30.0
+			if dur, ok := probeDurationSeconds(ctx, data, "ogg"); ok && dur > 0 && dur < waveSecs {
+				waveSecs = dur
+			}
+			waveSecsStr := strconv.FormatFloat(waveSecs, 'f', 2, 64)
 			var webp []byte
 			for _, a := range waveAttempts {
+				rate := a.rate
+				if waveSecs > 20 {
+					rate = 10
+				} else if waveSecs > 12 {
+					rate = 15
+				}
 				out, err := runFFmpeg(ctx, data, "ogg", "webp", []string{
-					"-t", "6",
-					"-filter_complex", fmt.Sprintf("[0:a]showwaves=s=%dx%d:mode=cline:rate=%d:colors=0xa855f7|0x38bdf8,format=yuva420p[v]", a.size, a.size, a.rate),
+					"-t", waveSecsStr,
+					"-filter_complex", fmt.Sprintf("[0:a]showwaves=s=%dx%d:mode=cline:rate=%d:colors=0xa855f7|0x38bdf8,format=yuva420p[v]", a.size, a.size, rate),
 					"-map", "[v]",
 					"-vcodec", "libwebp", "-lossless", "0", "-q:v", fmt.Sprintf("%d", a.qv), "-loop", "0", "-vsync", "0",
 				})
@@ -872,7 +971,7 @@ func registerMidias(r *Registry) {
 			if len(webp) > 480*1024 {
 				return ctx.Reply("❌ Áudio pesado demais para figurinha (passou de 500KB).")
 			}
-			ogg, err := runFFmpeg(ctx, data, "ogg", "ogg", []string{"-t", "30", "-c:a", "libopus", "-b:a", "48k", "-ac", "1", "-ar", "48000"})
+			ogg, err := runFFmpeg(ctx, data, "ogg", "ogg", []string{"-t", "30", "-af", audioStickerFilter(), "-c:a", "libopus", "-b:a", "48k", "-ac", "1", "-ar", "48000"})
 			if err != nil {
 				ogg = data
 			}
