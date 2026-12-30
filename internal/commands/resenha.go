@@ -523,6 +523,10 @@ func registerResenha(r *Registry) {
 			Description: desc,
 			Execute: func(ctx *Context) error {
 				target := resolveTarget(ctx)
+				if isBotTarget(ctx, target) {
+					// Responder a mensagem da própria Lunar não é alvo: vira ação sozinha.
+					target = types.EmptyJID
+				}
 				ctx.React(spec.Emoji)
 				mentions := []string{ctx.Sender.String()}
 				var caption string

@@ -555,17 +555,17 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		if query != "" {
 			return "play", strings.Fields(query), query, true
 		}
-	case isShortAsk && (strings.Contains(lower, "abraça") || strings.Contains(lower, "abrace") || strings.Contains(lower, "abraca") || strings.Contains(lower, "abraço")):
+	case isShortAsk && actionDirectedAtLunar(lower, mentionsLunar) && (strings.Contains(lower, "abraça") || strings.Contains(lower, "abrace") || strings.Contains(lower, "abraca") || strings.Contains(lower, "abraço")):
 		return "abraco", rawFields, rawAfterLunar, true
-	case isShortAsk && (strings.Contains(lower, "beija") || strings.Contains(lower, "beije") || strings.Contains(lower, "beijo")):
+	case isShortAsk && actionDirectedAtLunar(lower, mentionsLunar) && (strings.Contains(lower, "beija") || strings.Contains(lower, "beije") || strings.Contains(lower, "beijo")):
 		return "beijo", rawFields, rawAfterLunar, true
 	case strings.Contains(lower, "dá um tapa") || strings.Contains(lower, "da um tapa"):
 		return "tapa", rawFields, rawAfterLunar, true
 	case strings.Contains(lower, "dá um soco") || strings.Contains(lower, "da um soco"):
 		return "soco", rawFields, rawAfterLunar, true
-	case isShortAsk && asksForDance(lower):
+	case isShortAsk && asksForDance(lower) && actionDirectedAtLunar(lower, mentionsLunar):
 		return "dancar", rawFields, rawAfterLunar, true
-	case isShortAsk && soloActionCommand(lower) != "":
+	case isShortAsk && soloActionCommand(lower) != "" && actionDirectedAtLunar(lower, mentionsLunar):
 		return soloActionCommand(lower), rawFields, rawAfterLunar, true
 	case isShortAsk && wantsGIF:
 		return "gif", strings.Fields(gifTerm), gifTerm, true
@@ -583,13 +583,25 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	return "", nil, "", false
 }
 
+func isNegator(f string) bool {
+	switch f {
+	case "nem", "não", "nao", "nunca", "jamais":
+		return true
+	}
+	return false
+}
+
 // asksForDance reconhece pedido de dança ("dança aí", "remexe", "dancinha")
-// por palavra inteira, para não confundir com "mudança" e afins.
+// por palavra inteira, para não confundir com "mudança" e afins. Verbo
+// negado ("tu nem dança") é zoação sobre ela, não pedido.
 func asksForDance(lower string) bool {
 	fields := strings.FieldsFunc(lower, func(r rune) bool {
 		return !unicode.IsLetter(r)
 	})
-	for _, f := range fields {
+	for i, f := range fields {
+		if i > 0 && isNegator(fields[i-1]) {
+			continue
+		}
 		switch f {
 		case "dança", "dançar", "dancinha", "danca", "dancar", "remexe", "remexer", "requebra", "requebrar", "bailar", "baila":
 			return true
@@ -598,13 +610,43 @@ func asksForDance(lower string) bool {
 	return false
 }
 
+// actionDirectedAtLunar separa pedido ("dorme aí", "lunar canta", "me
+// abraça") de afirmação sobre ela ("tu nem dorme tu é IA"): sem menção ao
+// nome, o verbo de ação precisa abrir a frase (imperativo) ou vir logo
+// depois do "me".
+func actionDirectedAtLunar(lower string, mentionsLunar bool) bool {
+	if mentionsLunar {
+		return true
+	}
+	fields := strings.FieldsFunc(lower, func(r rune) bool { return !unicode.IsLetter(r) })
+	if len(fields) == 0 {
+		return false
+	}
+	isVerb := func(f string) bool {
+		switch f {
+		case "dança", "dançar", "dancinha", "danca", "remexe", "requebra", "requebrar",
+			"abraça", "abrace", "abraca", "beija", "beije",
+			"dorme", "durma", "fuma", "come", "bebe", "canta", "treina", "cozinha",
+			"desenha", "pula", "corre", "grita", "pensa", "ri", "sorri", "chora",
+			"acena", "aplaude", "pisca", "vai":
+			return true
+		}
+		return false
+	}
+	if isVerb(fields[0]) {
+		return true
+	}
+	return fields[0] == "me" && len(fields) > 1 && isVerb(fields[1])
+}
+
 // soloActionCommand mapeia pedido curto de ação sozinha ("vai dormir",
 // "vai comprar cigarro", "canta pra mim", "ri aí") para o nome da reação.
 // Só dispara com imperativo, "vai + infinitivo" ou palavra-gatilho forte
 // (cigarro), para não agir quando a pessoa fala dela mesma ("quero comer").
 func soloActionCommand(lower string) string {
+	fields := strings.FieldsFunc(lower, func(r rune) bool { return !unicode.IsLetter(r) })
 	seen := map[string]bool{}
-	for _, f := range strings.FieldsFunc(lower, func(r rune) bool { return !unicode.IsLetter(r) }) {
+	for _, f := range fields {
 		seen[f] = true
 	}
 	if seen["cigarro"] || seen["cigarros"] || seen["fumando"] {
@@ -617,8 +659,11 @@ func soloActionCommand(lower string) string {
 		"grita": "gritar", "pensa": "pensar", "ri": "rir", "sorri": "sorrir",
 		"chora": "chorar", "acena": "acenar", "aplaude": "aplaudir", "pisca": "piscar",
 	}
-	for w, cmd := range imperatives {
-		if seen[w] {
+	for i, f := range fields {
+		if i > 0 && isNegator(fields[i-1]) {
+			continue
+		}
+		if cmd, ok := imperatives[f]; ok {
 			return cmd
 		}
 	}
