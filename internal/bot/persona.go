@@ -483,8 +483,10 @@ func groupRankTheme(body string) (string, bool) {
 			return "", false
 		}
 	}
-	// Precisa parecer pedido, não comentário sobre tabela ("essa tabela é bonita").
-	requestLike := quemMaisGrupo || trig >= 0 && trig <= 1
+	// Precisa parecer pedido, não comentário sobre tabela ("essa tabela é bonita"):
+	// gatilho no começo da frase, artigo definido logo antes ("a tabela dos
+	// mais lindos"), verbo de pedido no início (tratado abaixo) ou vocativo.
+	requestLike := quemMaisGrupo || trig == 0 || (trig == 1 && (folded[0] == "a" || folded[0] == "o"))
 	if !requestLike {
 		switch folded[0] {
 		case "faz", "faca", "fazer", "monta", "cria", "mostra", "manda", "envia", "roda", "gera", "gerar":
