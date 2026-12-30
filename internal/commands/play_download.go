@@ -212,6 +212,28 @@ func playCachePut(key string, data []byte) {
 	}
 }
 
+// pussyboxFastForPlay diz se o caminho "yt" (que tenta o PussyBox primeiro)
+// pode começar junto com a RapidAPI, sem esperar o grace period. Só vale pra
+// link direto — busca por nome ("ytsearch1:...") não tem URL pro PussyBox.
+func pussyboxFastForPlay(dlQuery string) bool {
+	return strings.HasPrefix(dlQuery, "http") && pussyboxEnabled() && pussyboxSupportedURL(dlQuery)
+}
+
+// playFetchFinalError escolhe o erro que vai pro chat quando os dois caminhos
+// falham. O da RapidAPI costuma ser só "context deadline exceeded" (timeout
+// do nosso cliente, ex.: 20s esperando a conversão deles), o que escondia a
+// causa de verdade. O caminho "yt" tenta PussyBox→Cobalt→yt-dlp, então o erro
+// dele é o que explica a falha — é o que a pessoa precisa ler.
+func playFetchFinalError(rapidErr, ytErr error) error {
+	if ytErr != nil {
+		return ytErr
+	}
+	if rapidErr != nil {
+		return rapidErr
+	}
+	return fmt.Errorf("falha ao baixar áudio")
+}
+
 // fetchPlayAudio resolves the song bytes for .play, racing RapidAPI (when a
 // key is configured) against yt-dlp. When the video id is known, yt-dlp is
 // pointed straight at the watch URL so it does not repeat the YouTube search.
@@ -235,6 +257,7 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 	type audioRes struct {
 		data []byte
 		err  error
+		src  string // "rapid" ou "yt" (yt = PussyBox→Cobalt→yt-dlp)
 	}
 	ch := make(chan audioRes, 2)
 
@@ -248,11 +271,11 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.Red("[safego] panic em tarefa de download: %v", r)
-					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r)}
+					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r), src: "yt"}
 				}
 			}()
 			d, e := FindAudioFromYtDlp(rootDir, dlQuery)
-			ch <- audioRes{d, e}
+			ch <- audioRes{data: d, err: e, src: "yt"}
 		}()
 	}
 
@@ -263,12 +286,19 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.Red("[safego] panic em tarefa de download: %v", r)
-					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r)}
+					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r), src: "rapid"}
 				}
 			}()
 			d, e := downloadRapidAPIMP3(rapidKey, vid)
-			ch <- audioRes{d, e}
+			ch <- audioRes{data: d, err: e, src: "rapid"}
 		}()
+		// Link direto (YouTube ou outra rede): o caminho yt começa junto com
+		// a RapidAPI porque o PussyBox que abre esse caminho é rápido e
+		// grátis — esperar o grace period só atrasava a resposta boa.
+		if pussyboxFastForPlay(dlQuery) {
+			startYt()
+			pending++
+		}
 	} else {
 		startYt()
 		pending = 1
@@ -276,13 +306,13 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 
 	grace := time.NewTimer(rapidGracePeriod)
 	defer grace.Stop()
+	var graceCh <-chan time.Time
+	if !ytStarted {
+		graceCh = grace.C
+	}
 
-	var lastErr error
+	var rapidErr, ytErr error
 	for pending > 0 {
-		var timeout <-chan time.Time
-		if !ytStarted {
-			timeout = grace.C
-		}
 		select {
 		case r := <-ch:
 			pending--
@@ -290,23 +320,24 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 				playCachePut(cacheKey, r.data)
 				return r.data, nil
 			}
-			if r.err != nil {
-				lastErr = r.err
+			if r.src == "rapid" {
+				rapidErr = r.err
+			} else {
+				ytErr = r.err
 			}
-			// RapidAPI failed early: fall back to yt-dlp immediately.
+			// RapidAPI falhou: yt-dlp entra na hora, sem esperar o grace.
 			if !ytStarted {
 				startYt()
 				pending++
 			}
-		case <-timeout:
-			startYt()
-			pending++
+		case <-graceCh:
+			if !ytStarted {
+				startYt()
+				pending++
+			}
 		case <-ctx.Done():
 			return nil, fmt.Errorf("tempo esgotado ao baixar o áudio")
 		}
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("falha ao baixar áudio")
-	}
-	return nil, lastErr
+	return nil, playFetchFinalError(rapidErr, ytErr)
 }

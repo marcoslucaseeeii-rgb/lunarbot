@@ -296,7 +296,10 @@ func downloadRapidAPIMP3(apiKey, videoID string) ([]byte, error) {
 	req.Header.Set("X-RapidAPI-Host", host)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
 
-	cl := httpx.Client(20 * time.Second)
+	// A conversão MP3 acontece no servidor deles e costuma passar de 20s:
+	// com 20s o erro "context deadline exceeded" aparecia no chat mesmo com
+	// o caminho paralelo (PussyBox/yt-dlp) ainda trabalhando.
+	cl := httpx.Client(45 * time.Second)
 	resp, err := cl.Do(req)
 	if err != nil {
 		return nil, err
