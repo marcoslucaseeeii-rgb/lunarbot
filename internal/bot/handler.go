@@ -664,6 +664,16 @@ func (c *Client) handleMessage(evt *events.Message) {
 		if body != "" {
 			c.db.AddScopedXP(chat.String(), permSender.String(), c.cfg.Moeda.XpPorMensagem, c.cfg.Niveis.XpBase, c.cfg.Niveis.Multiplicador)
 		}
+		// Papo entre membros (sem chamar a Lunar) também entra no histórico,
+		// rotulado por autor: sem isso ela só via os trechos em que foi citada
+		// e misturava quem disse o quê.
+		if isGroup && !evt.Info.IsFromMe && (isDono || isVip || c.db.IsGroupActive(chat.String())) {
+			var participants []types.GroupParticipant
+			if groupInfo != nil {
+				participants = groupInfo.Participants
+			}
+			c.observeGroupMessage(evt, participants, isDono)
+		}
 		if trimmed := strings.TrimSpace(body); len([]rune(trimmed)) == 1 {
 			r := []rune(trimmed)[0]
 			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {

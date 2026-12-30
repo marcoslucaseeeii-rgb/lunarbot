@@ -146,11 +146,13 @@ func (c *Client) isLunarTriggered(evt *events.Message, body string) bool {
 	}
 
 	var botUser, botLID string
-	if c.wa.Store.ID != nil {
-		botUser = c.wa.Store.ID.User
-	}
-	if !c.wa.Store.LID.IsEmpty() {
-		botLID = c.wa.Store.LID.User
+	if c.wa != nil && c.wa.Store != nil {
+		if c.wa.Store.ID != nil {
+			botUser = c.wa.Store.ID.User
+		}
+		if !c.wa.Store.LID.IsEmpty() {
+			botLID = c.wa.Store.LID.User
+		}
 	}
 
 	ci := getMsgContextInfo(evt.Message)
@@ -825,6 +827,13 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 	if senderJID == "" {
 		senderJID = evt.Info.Sender.String()
 	}
+	participants := c.cachedGroupParticipants(evt.Info.Chat)
+	senderName = cleanDisplayName(senderName)
+	if senderName == "" {
+		if parsed, err := types.ParseJID(senderJID); err == nil {
+			senderName = c.displayNameForJID(parsed, participants)
+		}
+	}
 	if senderName == "" {
 		senderName = "amigo"
 	}
@@ -840,22 +849,29 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 		if len(imgData) > 0 {
 			body = "(enviou uma figurinha ou imagem, reaja ao que você vê nela)"
 		} else if len(audioData) > 0 {
-			body = "(usuário enviou um áudio/mensagem de voz — ouça o áudio e responda diretamente ao que foi dito; se pediu alguma ação/comando, inclua [CMD:...])"
+			desc := attachmentDescription(evt.Message)
+			if desc == "" {
+				desc = "áudio"
+			}
+			body = fmt.Sprintf("(%s enviou %s — ouça e responda ao conteúdo; se for arquivo de música, comente a música sem dizer que a voz/o canto é do %s, a menos que seja mensagem de voz dele; se pediu alguma ação/comando, inclua [CMD:...])", senderName, desc, senderName)
 		} else {
 			return "", nil, ""
 		}
 	}
 	rawBody := body
-	// Quoted context is prompt-only. Storing it as the user's own words made
-	// Lunar repeat her old lines ("Nunca assistiu show da lunar?") verbatim.
-	// Hide WhatsApp's numeric mention IDs from the model; they are transport
-	// identifiers, not names or authorization to mention anyone else.
-	bodyForHistory := redactWhatsAppMentionIDs(body)
-	if quoted := extractQuotedBody(evt); quoted != "" {
-		fromBot := c.quotedFromBot(getMsgContextInfo(evt.Message))
-		body = composePromptBody(rawBody, quoted, fromBot)
+	// O trecho citado vai rotulado com o autor ("respondendo à mensagem de
+	// Kaique: ..."): sem o nome, ela atribuía a fala citada a quem respondeu
+	// — ou a ela mesma. Menções @número viram @Nome quando dá pra resolver;
+	// o que não resolve continua fora do prompt como "contato mencionado".
+	ci := getMsgContextInfo(evt.Message)
+	bodyForHistory := c.resolveMentionsForPrompt(body, participants, ci)
+	if quoted := extractQuotedContext(evt); quoted != "" {
+		fromBot := c.quotedFromBot(ci)
+		author := c.quotedAuthorName(ci, participants)
+		body = composePromptBodyForQuoted(rawBody, quoted, author, fromBot)
+		bodyForHistory = c.resolveMentionsForPrompt(body, participants, ci)
 	}
-	body = redactWhatsAppMentionIDs(body)
+	body = c.resolveMentionsForPrompt(body, participants, ci)
 
 	wantsAudio := audioRequestRE.MatchString(body) || (len(audioData) > 0 && c.cfg.ElevenLabsAPIKey != "")
 	if wantsAudio {
@@ -1077,15 +1093,9 @@ func extractQuotedBody(evt *events.Message) string {
 	return strings.TrimSpace(extractBody(ci.QuotedMessage))
 }
 
-// quotedFromBot reports whether the quoted message was written by Lunar
-// herself. When it was, the quoted text must not be fed back as if the user
-// had said it — that made her repeat her own old lines verbatim.
-func (c *Client) quotedFromBot(ci *waE2E.ContextInfo) bool {
-	if ci == nil || ci.Participant == nil || c.wa == nil || c.wa.Store == nil {
-		return false
-	}
-	j, err := types.ParseJID(*ci.Participant)
-	if err != nil {
+// matchesBotJID confere se o JID é a própria Lunar (conta ou LID dela).
+func (c *Client) matchesBotJID(j types.JID) bool {
+	if c == nil || c.wa == nil || c.wa.Store == nil || j.IsEmpty() {
 		return false
 	}
 	u := j.ToNonAD().User
@@ -1095,12 +1105,220 @@ func (c *Client) quotedFromBot(ci *waE2E.ContextInfo) bool {
 	if !c.wa.Store.LID.IsEmpty() && c.wa.Store.LID.User == u {
 		return true
 	}
+	if c.wa.Store.ID != nil {
+		pn := c.ResolvePN(j)
+		return pn.User != "" && pn.User == c.wa.Store.ID.User
+	}
 	return false
 }
 
-// composePromptBody attaches quoted context for the current reply only. The
-// quoted text is never meant to be stored as the user's own utterance.
-func composePromptBody(rawBody, quoted string, fromBot bool) string {
+// cachedGroupParticipants devolve os participantes do cache do handler (sem
+// rede): é a fonte dos DisplayName para rotular falas e citações no grupo.
+func (c *Client) cachedGroupParticipants(chat types.JID) []types.GroupParticipant {
+	if c == nil || chat.IsEmpty() {
+		return nil
+	}
+	c.groupMu.RLock()
+	defer c.groupMu.RUnlock()
+	entry, ok := c.groupCache[chat]
+	if !ok || entry.info == nil {
+		return nil
+	}
+	return entry.info.Participants
+}
+
+// cleanDisplayName normaliza um nome para rótulo de prompt: colapsa espaços
+// e rejeita número puro (PushName vazio em grupo LID vinha como ID de
+// transporte, igual para todo mundo — daí o "amigo" genérico).
+func cleanDisplayName(name string) string {
+	name = strings.TrimSpace(name)
+	name = strings.TrimPrefix(name, "@")
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		return ""
+	}
+	allDigits := true
+	for _, r := range name {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return ""
+	}
+	return name
+}
+
+func participantForJID(jid types.JID, participants []types.GroupParticipant) *types.GroupParticipant {
+	if jid.IsEmpty() {
+		return nil
+	}
+	target := jid.ToNonAD()
+	for i := range participants {
+		p := &participants[i]
+		for _, cand := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+			if !cand.IsEmpty() && cand.ToNonAD() == target {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+// displayNameForJID resolve o nome legível de um JID: participante do grupo
+// (DisplayName), contato da sessão (nome completo/push name) ou "". É o que
+// separa as pessoas no prompt quando o PushName da mensagem não vem.
+func (c *Client) displayNameForJID(jid types.JID, participants []types.GroupParticipant) string {
+	if jid.IsEmpty() {
+		return ""
+	}
+	if c.matchesBotJID(jid) {
+		return "Lunar"
+	}
+	if p := participantForJID(jid, participants); p != nil {
+		if n := cleanDisplayName(p.DisplayName); n != "" {
+			return n
+		}
+	}
+	if c != nil && c.wa != nil && c.wa.Store != nil && c.wa.Store.Contacts != nil {
+		candidates := []types.JID{jid.ToNonAD()}
+		if pn := c.ResolvePN(jid); !pn.IsEmpty() && pn != candidates[0] {
+			candidates = append(candidates, pn)
+		}
+		for _, cand := range candidates {
+			if p := participantForJID(cand, participants); p != nil {
+				if n := cleanDisplayName(p.DisplayName); n != "" {
+					return n
+				}
+			}
+			ci, err := c.wa.Store.Contacts.GetContact(context.Background(), cand)
+			if err == nil {
+				for _, n := range []string{ci.FullName, ci.PushName, ci.FirstName} {
+					if clean := cleanDisplayName(n); clean != "" {
+						return clean
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// quotedAuthorName resolve quem escreveu a mensagem citada. Sem isso a IA
+// não sabia se o trecho era do falante atual, dela ou de um terceiro.
+func (c *Client) quotedAuthorName(ci *waE2E.ContextInfo, participants []types.GroupParticipant) string {
+	if ci == nil || ci.Participant == nil {
+		return ""
+	}
+	j, err := types.ParseJID(*ci.Participant)
+	if err != nil {
+		return ""
+	}
+	if c.matchesBotJID(j) {
+		return "Lunar"
+	}
+	return c.displayNameForJID(j, participants)
+}
+
+// quotedFromBot reports whether the quoted message was written by Lunar
+// herself. When it was, the quoted text must not be fed back as if the user
+// had said it — that made her repeat her own old lines verbatim.
+func (c *Client) quotedFromBot(ci *waE2E.ContextInfo) bool {
+	if ci == nil || ci.Participant == nil {
+		return false
+	}
+	j, err := types.ParseJID(*ci.Participant)
+	if err != nil {
+		return false
+	}
+	return c.matchesBotJID(j)
+}
+
+func formatMediaDuration(seconds uint32) string {
+	if seconds == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
+}
+
+// attachmentDescription descreve um anexo citado/atual sem baixar nada:
+// distingue mensagem de voz de arquivo de música (a voz do arquivo NÃO é
+// necessariamente de quem enviou — era esse o erro do "que voz bonita").
+func attachmentDescription(m *waE2E.Message) string {
+	u := unwrapMsg(m)
+	if u == nil {
+		return ""
+	}
+	switch {
+	case u.AudioMessage != nil:
+		a := u.AudioMessage
+		dur := formatMediaDuration(a.GetSeconds())
+		if a.GetPTT() {
+			if dur != "" {
+				return "mensagem de voz de " + dur
+			}
+			return "mensagem de voz"
+		}
+		desc := "arquivo de áudio/música"
+		if dur != "" {
+			desc += " de " + dur
+		}
+		if fn := strings.TrimSpace(a.GetFileName()); fn != "" {
+			r := []rune(fn)
+			if len(r) > 80 {
+				fn = string(r[:80]) + "..."
+			}
+			desc += " (" + fn + ")"
+		}
+		return desc
+	case u.ImageMessage != nil:
+		return "imagem"
+	case u.VideoMessage != nil:
+		desc := "vídeo"
+		if dur := formatMediaDuration(u.VideoMessage.GetSeconds()); dur != "" {
+			desc += " de " + dur
+		}
+		return desc
+	case u.StickerMessage != nil:
+		return "figurinha"
+	case u.DocumentMessage != nil:
+		desc := "documento"
+		if fn := strings.TrimSpace(u.DocumentMessage.GetFileName()); fn != "" {
+			r := []rune(fn)
+			if len(r) > 80 {
+				fn = string(r[:80]) + "..."
+			}
+			desc += " (" + fn + ")"
+		}
+		return desc
+	}
+	return ""
+}
+
+// extractQuotedContext devolve o conteúdo citável de uma mensagem citada:
+// o texto quando há, ou a descrição do anexo (áudio/imagem/vídeo...) quando
+// não há legenda. Antes, citar um áudio gerava vazio e a IA tratava o anexo
+// como parte da fala atual.
+func extractQuotedContext(evt *events.Message) string {
+	if evt == nil || evt.Message == nil {
+		return ""
+	}
+	ci := getMsgContextInfo(evt.Message)
+	if ci == nil || ci.QuotedMessage == nil {
+		return ""
+	}
+	if txt := strings.TrimSpace(extractBody(ci.QuotedMessage)); txt != "" {
+		return txt
+	}
+	return attachmentDescription(ci.QuotedMessage)
+}
+
+// composePromptBodyForQuoted rotula o trecho citado com o autor. O rótulo
+// explícito (inclusive no histórico, com o nome entre colchetes) mantém a
+// fala citada atribuída a quem escreveu — nunca ao falante atual nem à
+// Lunar, salvo quando foi ela mesma.
+func composePromptBodyForQuoted(rawBody, quoted, author string, fromBot bool) string {
 	q := strings.TrimSpace(quoted)
 	if q == "" {
 		return rawBody
@@ -1112,7 +1330,106 @@ func composePromptBody(rawBody, quoted string, fromBot bool) string {
 	if fromBot {
 		return fmt.Sprintf("(você citou uma mensagem antiga da Lunar: %q — NÃO repita esse texto, responda algo novo) %s", q, rawBody)
 	}
+	if author = cleanDisplayName(author); author != "" && author != "Lunar" {
+		return fmt.Sprintf("(respondendo à mensagem de %s: %q) %s", author, q, rawBody)
+	}
 	return fmt.Sprintf("(respondendo à mensagem: %q) %s", q, rawBody)
+}
+
+func composePromptBody(rawBody, quoted string, fromBot bool) string {
+	return composePromptBodyForQuoted(rawBody, quoted, "", fromBot)
+}
+
+// resolveMentionsForPrompt troca @número pelos nomes resolvidos dos
+// participantes/contatos. O que não resolve vira "contato mencionado",
+// como antes — número de transporte nunca vai pro prompt.
+func (c *Client) resolveMentionsForPrompt(text string, participants []types.GroupParticipant, ci *waE2E.ContextInfo) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	nameByUser := map[string]string{}
+	for _, p := range participants {
+		if n := cleanDisplayName(p.DisplayName); n != "" {
+			for _, cand := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+				if !cand.IsEmpty() {
+					nameByUser[cand.ToNonAD().User] = n
+				}
+			}
+		}
+	}
+	if ci != nil {
+		for _, raw := range ci.MentionedJID {
+			if j, err := types.ParseJID(raw); err == nil && !j.IsEmpty() {
+				if n := c.displayNameForJID(j, participants); n != "" {
+					nameByUser[j.ToNonAD().User] = n
+				}
+			}
+		}
+	}
+	return atMentionRE.ReplaceAllStringFunc(text, func(tok string) string {
+		user := strings.TrimPrefix(tok, "@")
+		if n, ok := nameByUser[user]; ok {
+			return "@" + n
+		}
+		if j, err := types.ParseJID(user + "@" + string(types.DefaultUserServer)); err == nil {
+			if n := c.displayNameForJID(j, participants); n != "" {
+				return "@" + n
+			}
+		}
+		return "contato mencionado"
+	})
+}
+
+// observeGroupMessage guarda no histórico as mensagens de grupo que NÃO
+// chamaram a Lunar, já rotuladas pelo autor (e com o autor do trecho
+// citado, quando houver). Sem isso o contexto dela só tinha os trechos em
+// que foi citada, sem o papo entre os outros — e ela misturava quem falou
+// o quê. Mensagem que chama a Lunar não passa por aqui: o fluxo normal a
+// guarda junto com a resposta.
+func (c *Client) observeGroupMessage(evt *events.Message, participants []types.GroupParticipant, isDono bool) bool {
+	if c == nil || c.db == nil || evt == nil || evt.Message == nil || evt.Info.IsFromMe {
+		return false
+	}
+	if evt.Info.Chat.Server != types.GroupServer {
+		return false
+	}
+	body := strings.TrimSpace(extractBody(evt.Message))
+	content := body
+	if content == "" {
+		desc := attachmentDescription(evt.Message)
+		if desc == "" {
+			return false
+		}
+		content = "(" + desc + ")"
+	}
+	if c.isLunarTriggered(evt, body) {
+		return false
+	}
+	ci := getMsgContextInfo(evt.Message)
+	if body != "" {
+		content = c.resolveMentionsForPrompt(content, participants, ci)
+	}
+	if quoted := extractQuotedContext(evt); quoted != "" {
+		author := c.quotedAuthorName(ci, participants)
+		fromBot := author == "Lunar" || c.quotedFromBot(ci)
+		content = strings.TrimSpace(composePromptBodyForQuoted(content, quoted, author, fromBot))
+	}
+	name := cleanDisplayName(evt.Info.PushName)
+	if name == "" {
+		name = c.displayNameForJID(evt.Info.Sender, participants)
+	}
+	if name == "" {
+		name = "um membro do grupo"
+	}
+	roleTag := name
+	if isDono {
+		roleTag += " (SEU DONO)"
+	}
+	if r := []rune(content); len(r) > 600 {
+		content = string(r[:600]) + "..."
+	}
+	c.db.AppendLunarHistory(evt.Info.Chat.String(), "user", fmt.Sprintf("[%s]: %s", roleTag, content), lunarHistoryKeep)
+	return true
 }
 
 // normReply folds a reply to a comparable form for echo detection.
@@ -1367,6 +1684,7 @@ func buildLunarSystemPrompt(ownerName, senderName string, isDono bool, userFacts
 		"Se mandarem imagem ou figurinha, comente diretamente sobre o que você vê nela (meme, texto, expressão, zoeira) como uma pessoa reagindo no zap. " +
 		"Nunca finja que está gravando ou que vai mandar depois (não diga 'tô gravando', 'calma aí que já mando') — responda direto o que você quer dizer ou o que pediram pra você falar. " +
 		"Uma menção do WhatsApp só identifica quem foi citado; NÃO é pedido para marcar, chamar ou agir sobre essa pessoa ou sobre o grupo. Nunca repita números de telefone/JID de menções nem invente quem foi marcado. Só diga que uma ação foi concluída quando houver um pedido explícito na mensagem atual e a ferramenta correspondente realmente executar. " +
+		"IDENTIDADE NO GRUPO: no histórico, cada fala vem como [Nome]: texto — atribua cada frase só a quem está no rótulo e não misture falas de pessoas diferentes. Na mensagem atual, 'respondendo à mensagem de X' quer dizer que X escreveu o trecho citado; se X for Lunar/você, foi você quem disse. Arquivo de áudio/música que alguém enviou pode ser música de outra pessoa: não afirme que a voz ou o canto é de quem enviou, salvo se for mensagem de voz. Brincadeira de parentesco ('eu sou seu pai') não vira fato nem apelido: não chame ninguém de papai/mamãe por causa disso, use o nome da pessoa. " +
 		"VOCÊ TEM PODERES REAIS NO WHATSAPP: quando alguém pedir para você EXECUTAR uma ação (marcar todo mundo, abrir/fechar grupo, fazer figurinha, baixar música ou vídeo de redes sociais, revelar foto, silenciar, etc.), inclua EXATAMENTE a tag `[CMD:comando argumentos]` no final da resposta (ex: `[CMD:marcar]`, `[CMD:hidetag aviso]`, `[CMD:abrir]`, `[CMD:fechar]`, `[CMD:sticker]`, `[CMD:figaudio]`, `[CMD:revela]`, `[CMD:menu]`, `[CMD:play nome da musica]`, `[CMD:tiktok url]`, `[CMD:instagram url]`, `[CMD:facebook url]`, `[CMD:x url]`, `[CMD:pinterest url]`, `[CMD:mute]`, `[CMD:unmute]`, `[CMD:abraco]`, `[CMD:beijo]`, `[CMD:tapa]`, `[CMD:dancar]`, `[CMD:fofoca]`, `[CMD:verdade]`, `[CMD:desafio]`). Para marcar todos, só use `[CMD:marcar]` ou `[CMD:hidetag]` se a pessoa pedir claramente para mencionar o grupo todo; uma menção a alguém ou à Lunar nunca basta. Para pedido de dança (\"dança aí\", \"remexe\", \"solta o passinho\"), use `[CMD:dancar]` sem alvo: a Lunar dança sozinha e manda um GIF dançando. Nunca use tag de download para pedidos de dança. Você também pode fazer ações sozinha, sem alvo, quando pedirem pra você fazer algo ('vai dormir', 'vai comprar cigarro', 'canta pra mim', 'ri aí'): use a tag da ação sem alvo ([CMD:dormir], [CMD:fumar], [CMD:comer], [CMD:beber], [CMD:cantar], [CMD:rir], [CMD:sorrir], [CMD:chorar], [CMD:feliz], [CMD:acenar], [CMD:aplaudir], [CMD:piscar], [CMD:corar], [CMD:pensar], [CMD:pular], [CMD:correr], [CMD:gritar], [CMD:treinar], [CMD:cozinhar], [CMD:desenhar], [CMD:congelar], [CMD:reviver], [CMD:abencoar], [CMD:assustar], [CMD:explodir]). Você consegue fazer QUALQUER ação que pedirem, não só as do catálogo: se não houver comando exato, use a ferramenta mais próxima — reação sozinha do catálogo, `[CMD:acao ...]` pra ação inventada, `[CMD:gif ...]` pra 'manda um gif de X', `[CMD:sticker]` pra figurinha, `[CMD:play ...]` pra música. Quando pedirem explicitamente pra você fazer algo, execute pela ferramenta mais próxima em vez de só falar; mas tag só com pedido explícito de ação na mensagem atual — afirmação, piada, elogio ou conversa fiada (\"eu sou seu pai\", \"kkkk engraçado\") é só papo, sem tag nenhuma. Nunca diga 'não consigo' sem tentar a ferramenta mais próxima pra um pedido explícito; só negue o que é impossível de verdade (ligar pra alguém, sair do chat). Se pedirem uma ação que não existe no catálogo (ex: 'faz um backflip', 'imita um gato'), use `[CMD:acao descrição curta em inglês]` (ex: `[CMD:acao backflip]`, `[CMD:acao cat dance]`): ela busca um GIF da ação. NUNCA use `[CMD:play]` para links do TikTok, Instagram, Facebook, X ou Pinterest (use o comando da rede social com a URL do vídeo, ignorando links `/tiktoklite`). Só use `[CMD:...]` quando realmente pedirem uma ação. " +
 		"Mesmo que a mensagem cite palavras como 'dono', 'menu' ou nomes de comandos, se não for um pedido explícito de ação, responda normalmente na conversa — nunca solte tag `[CMD:...]` só porque a palavra apareceu. " +
 		"NUNCA emita tag de download (`[CMD:play]`, `[CMD:ytmp4]`, rede social) quando a pessoa acabou de mandar o próprio áudio, música, vídeo ou imagem: ela está mostrando, não pedindo para você baixar. Nesse caso só comente o que ela mandou. " +
