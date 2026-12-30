@@ -95,6 +95,17 @@ func TestResolveMentionsForPromptUsaNome(t *testing.T) {
 	}
 }
 
+// testMsgInfo monta o MessageInfo via campos promovidos: nesta versão do
+// whatsmeow Chat/Sender vivem no MessageSource embutido e não podem ir no
+// literal da struct.
+func testMsgInfo(chat, sender types.JID, pushName string) types.MessageInfo {
+	info := types.MessageInfo{}
+	info.Chat = chat
+	info.Sender = sender
+	info.PushName = pushName
+	return info
+}
+
 func TestObserveGroupMessageRotulaAutores(t *testing.T) {
 	database, err := db.Open(t.TempDir())
 	if err != nil {
@@ -112,7 +123,7 @@ func TestObserveGroupMessageRotulaAutores(t *testing.T) {
 	}
 
 	plain := &events.Message{
-		Info:    types.MessageInfo{Chat: chat, Sender: kaique, PushName: "Kaique"},
+		Info:    testMsgInfo(chat, kaique, "Kaique"),
 		Message: &waE2E.Message{Conversation: proto.String("Bora jogarrrrr")},
 	}
 	if !c.observeGroupMessage(plain, parts, false) {
@@ -120,7 +131,7 @@ func TestObserveGroupMessageRotulaAutores(t *testing.T) {
 	}
 
 	quoting := &events.Message{
-		Info: types.MessageInfo{Chat: chat, Sender: marcos, PushName: "Marcos Irmão"},
+		Info: testMsgInfo(chat, marcos, "Marcos Irmão"),
 		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: proto.String("azideia"),
 			ContextInfo: &waE2E.ContextInfo{
@@ -134,7 +145,7 @@ func TestObserveGroupMessageRotulaAutores(t *testing.T) {
 	}
 
 	triggered := &events.Message{
-		Info:    types.MessageInfo{Chat: chat, Sender: kaique, PushName: "Kaique"},
+		Info:    testMsgInfo(chat, kaique, "Kaique"),
 		Message: &waE2E.Message{Conversation: proto.String("@Lunar oi")},
 	}
 	if c.observeGroupMessage(triggered, parts, false) {
