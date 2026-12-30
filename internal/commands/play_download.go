@@ -58,6 +58,16 @@ func SearchYouTubeIDViaYtDlp(query string) (string, error) {
 // FindAudioFromYtDlp retries across YouTube player clients; each can fail
 // independently due to bot checks or signature changes.
 func FindAudioFromYtDlp(rootDir, query string) ([]byte, error) {
+	// Link direto (Spotify, SoundCloud, TikTok, YouTube...): o PussyBox já
+	// entrega o áudio separado e rápido. Nome de música continua no yt-dlp
+	// abaixo, porque o PussyBox precisa de um link, não de uma busca.
+	if strings.HasPrefix(query, "http") && pussyboxEnabled() && pussyboxSupportedURL(query) {
+		if media, err := downloadPussyBoxMedia(query, pussyboxWantAudio, pussyboxMaxAudioBytes); err == nil && media.Kind == "audio" && len(media.Data) > 1024 {
+			return pussyboxAudioToMP3(rootDir, media), nil
+		} else if err != nil {
+			logger.Yellow("[PussyBox] áudio do link falhou, tentando Cobalt/yt-dlp: %v", err)
+		}
+	}
 	if os.Getenv("COBALT_API_URL") != "" && strings.HasPrefix(query, "http") {
 		if mp3, err := DownloadCobalt(query, true, 25*1024*1024); err == nil && len(mp3) > 1024 {
 			return mp3, nil

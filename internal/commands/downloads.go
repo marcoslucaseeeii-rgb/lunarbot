@@ -415,9 +415,17 @@ func registerDownloads(r *Registry) {
 			ctx.React("🎵")
 
 			// Resolve the video id fast: URL regex hit, otherwise one search page.
+			// Link direto de outra rede (Spotify, TikTok, SoundCloud...) não é
+			// vídeo do YouTube: buscar no YouTube trocaria o pedido por um
+			// vídeo qualquer. Nesse caso o fetchPlayAudio recebe o link
+			// original e o PussyBox/Cobalt fazem o download do lugar certo.
 			vid := ""
-			if v, err := extractOrSearchYouTubeID(ctx.Q); err == nil && v != "" {
-				vid = v
+			trimmedQ := strings.TrimSpace(ctx.Q)
+			directForeignLink := trimmedQ == httpURLRE.FindString(ctx.Q) && trimmedQ != "" && ytURLIDRE.FindString(ctx.Q) == ""
+			if !directForeignLink {
+				if v, err := extractOrSearchYouTubeID(ctx.Q); err == nil && v != "" {
+					vid = v
+				}
 			}
 
 			cacheKey := playCacheKey(vid, ctx.Q)
@@ -542,6 +550,14 @@ func registerDownloads(r *Registry) {
 			}
 			ctx.React("🎬")
 			query := ctx.Q
+			// Link direto do YouTube: PussyBox primeiro (rápido, sem yt-dlp).
+			if u := httpURLRE.FindString(query); u != "" && pussyboxSupportedURL(u) {
+				if media, err := downloadPussyBoxMedia(u, pussyboxWantVideo, pussyboxMaxVideoBytes); err == nil && media.Kind == "video" && len(media.Data) > 1024 {
+					return ctx.SendVideo(media.Data, "🎬 "+pussyboxCaption(media, ctx.Q), false)
+				} else if err != nil {
+					logger.Yellow("[PussyBox] ytmp4: %v (usando yt-dlp)", err)
+				}
+			}
 			if !strings.HasPrefix(query, "http") {
 				query = "ytsearch1:" + query
 			}
@@ -592,12 +608,29 @@ func registerDownloads(r *Registry) {
 				var data []byte
 				var isImg bool
 				var err error
-				if ctx.Config.RapidAPIKey != "" {
+				// 1º PussyBox (grátis, sem chave; cobre Pinterest/Spotify/etc.).
+				// Qualquer erro cai pra cadeia antiga (RapidAPI → tikwm → yt-dlp).
+				if media, perr := downloadPussyBoxMedia(targetURL, pussyboxWantAny, pussyboxMaxVideoBytes); perr == nil && len(media.Data) > 512 {
+					// Áudio é áudio: manda como áudio, com ou sem "mp3" no pedido.
+					if media.Kind == "audio" {
+						mp3, cerr := pussyboxMediaAsMP3(ctx, media)
+						if cerr != nil {
+							return ctx.Reply("❌ Erro ao converter para MP3: " + cerr.Error())
+						}
+						return ctx.SendAudio(mp3, false)
+					}
+					data = media.Data
+					isImg = media.Kind == "image"
+				} else if perr != nil {
+					logger.Yellow("[PussyBox] %s: %v (usando fallback)", name, perr)
+				}
+				if len(data) <= 512 && ctx.Config.RapidAPIKey != "" {
 					data, isImg, err = downloadRapidSocialMedia(ctx.Config.RapidAPIKey, targetURL)
 				}
 				if err != nil || len(data) <= 512 {
 					isImg = false
-					data, err = downloadVideoFromURL(ctx, targetURL)
+					// PussyBox já foi tentado acima: não gastar outro job aqui.
+					data, err = downloadVideoFromURLMode(ctx, targetURL, false)
 				}
 				if err != nil || len(data) == 0 {
 					return ctx.Reply("❌ Erro ao baixar: " + fmt.Sprint(err))
@@ -632,15 +665,36 @@ func registerDownloads(r *Registry) {
 			}
 			if strings.HasPrefix(ctx.Q, "http") {
 				ctx.React("📥")
+				pinURL := httpURLRE.FindString(ctx.Q)
+				if pinURL == "" {
+					pinURL = ctx.Q
+				}
+				// 1º PussyBox: pin de vídeo ou foto em alta, sem precisar de chave.
+				if media, err := downloadPussyBoxMedia(pinURL, pussyboxWantAny, pussyboxMaxVideoBytes); err == nil && len(media.Data) > 512 {
+					switch media.Kind {
+					case "image":
+						return ctx.SendImage(media.Data, "📌 Pinterest")
+					case "audio":
+						mp3, cerr := pussyboxMediaAsMP3(ctx, media)
+						if cerr != nil {
+							return ctx.Reply("❌ Erro ao converter para MP3: " + cerr.Error())
+						}
+						return ctx.SendAudio(mp3, false)
+					default:
+						return ctx.SendVideo(media.Data, "📌 Pinterest", false)
+					}
+				} else if err != nil {
+					logger.Yellow("[PussyBox] Pinterest: %v (usando fallback)", err)
+				}
 				if ctx.Config.RapidAPIKey != "" {
-					if data, isImg, err := downloadRapidSocialMedia(ctx.Config.RapidAPIKey, ctx.Q); err == nil && len(data) > 512 {
+					if data, isImg, err := downloadRapidSocialMedia(ctx.Config.RapidAPIKey, pinURL); err == nil && len(data) > 512 {
 						if isImg {
 							return ctx.SendImage(data, "📌 Pinterest")
 						}
 						return ctx.SendVideo(data, "📌 Pinterest", false)
 					}
 				}
-				data, err := downloadVideoFromURL(ctx, ctx.Q)
+				data, err := downloadVideoFromURLMode(ctx, pinURL, false)
 				if err != nil {
 					return ctx.Reply("❌ Erro ao baixar: " + err.Error())
 				}
@@ -649,4 +703,7 @@ func registerDownloads(r *Registry) {
 			return ctx.Reply("📌 Busca Pinterest: https://www.pinterest.com/search/pins/?q=" + strings.ReplaceAll(ctx.Q, " ", "%20"))
 		},
 	})
+
+	// .spotify, .soundcloud e .pussybox (genérico) via PussyBox.
+	registerPussyBox(r)
 }

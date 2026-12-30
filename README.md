@@ -44,6 +44,9 @@ Edite `config/config.json` (exemplo em `config/config.example.json`) **ou** expo
 | `API_GEMINI` / `GEMINI_API_KEY` | IA Gemini |
 | `GROQ_API_KEY` | (Opcional) habilita Groq como fallback da IA conversacional e para gerar palavras no jogo da forca |
 | `TAVILY_API_KEY`, `SERPER_API_KEY`, `RAPIDAPI_KEY` | Busca na web |
+| `PUSSYBOX_API_URL` | Base do PussyBox nos downloads (padrão `https://pussybox.moe`, sem chave) |
+| `PUSSYBOX_ENABLE` | `0` desliga o PussyBox nos comandos de download (`.play`, `.baixar`, `.pinterest`...) |
+| `PUSSYBOX_QUALITY` | Qualidade do PussyBox: `min`, `medium` (padrão) ou `ultra` |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | Voz/TTS |
 | `TOKENHARBOR_API_KEY`, `TOKENHARBOR_BASE_URL`, `TOKENHARBOR_MODELS` | Provedor TokenHarbor |
 | `GIPHY_API_KEY`, `KLIPY_API_KEY` | Stickers/GIFs |

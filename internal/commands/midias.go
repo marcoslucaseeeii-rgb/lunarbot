@@ -19,6 +19,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 
 	"nyxbot-go/internal/httpx"
+	"nyxbot-go/internal/logger"
 )
 
 var (
@@ -305,14 +306,31 @@ func downloadRapidSocialMedia(apiKey, rawURL string) ([]byte, bool, error) {
 }
 
 func downloadVideoFromURL(ctx *Context, rawURL string) ([]byte, error) {
-	// 0. RapidAPI social downloaders (All-in-One, Pinterest, Kwai, All Video)
+	return downloadVideoFromURLMode(ctx, rawURL, true)
+}
+
+// downloadVideoFromURLMode baixa o vídeo de um link. usePussyBox=false serve
+// pra quem já tentou o PussyBox (evita gastar job/fila duas vezes no mesmo
+// comando e furar o limite de 6 jobs/30s por rede deles).
+func downloadVideoFromURLMode(ctx *Context, rawURL string, usePussyBox bool) ([]byte, error) {
+	// 0. PussyBox (grátis, sem chave): só vídeo aqui — foto/áudio quem chama
+	// trata nas rotas próprias (.pinterest, .play, .spotify...).
+	if usePussyBox && pussyboxEnabled() && pussyboxSupportedURL(rawURL) {
+		if media, err := downloadPussyBoxMedia(rawURL, pussyboxWantVideo, pussyboxMaxVideoBytes); err == nil && media.Kind == "video" && len(media.Data) > 1024 {
+			return media.Data, nil
+		} else if err != nil {
+			logger.Yellow("[PussyBox] fallback para outros downloaders: %v", err)
+		}
+	}
+
+	// 1. RapidAPI social downloaders (All-in-One, Pinterest, Kwai, All Video)
 	if ctx.Config.RapidAPIKey != "" && isSocialMediaURL(rawURL) {
 		if data, isImg, err := downloadRapidSocialMedia(ctx.Config.RapidAPIKey, rawURL); err == nil && !isImg && len(data) > 1024 {
 			return data, nil
 		}
 	}
 
-	// 1. TikTok: try RapidAPI (if subscribed) then tikwm.com (free, no watermark)
+	// 2. TikTok: try RapidAPI (if subscribed) then tikwm.com (free, no watermark)
 	if strings.Contains(strings.ToLower(rawURL), "tiktok.com") {
 		if ctx.Config.RapidAPIKey != "" {
 			var rapi struct {
@@ -357,7 +375,7 @@ func downloadVideoFromURL(ctx *Context, rawURL string) ([]byte, error) {
 		}
 	}
 
-	// 2. Fallback: yt-dlp (YouTube, Instagram, TikTok, etc.)
+	// 3. Fallback: yt-dlp (YouTube, Instagram, TikTok, etc.)
 	outPath := filepath.Join(ctx.Config.RootDir, "temp", fmt.Sprintf("dlvid_%d.mp4", time.Now().UnixNano()))
 	defer os.Remove(outPath)
 	ytdlp := "yt-dlp"
