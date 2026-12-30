@@ -60,3 +60,13 @@ func TestPussyboxFastForPlay(t *testing.T) {
 		t.Fatal("com PUSSYBOX_ENABLE=0, nada deveria ser fast-for-play")
 	}
 }
+
+// Pra link direto, quem recebe o link primeiro é o PussyBox: a vantagem dele
+// sobre a RapidAPI tem que ser curta (ele responde em segundos; se não
+// responder, a RapidAPI entra logo em seguida, sem esperar 10s).
+func TestPussyboxPlayGraceBeatsRapidGrace(t *testing.T) {
+	if pussyboxPlayGrace <= 0 || pussyboxPlayGrace >= rapidGracePeriod {
+		t.Fatalf("pussyboxPlayGrace=%v deveria ser >0 e menor que rapidGracePeriod=%v",
+			pussyboxPlayGrace, rapidGracePeriod)
+	}
+}

@@ -179,6 +179,10 @@ const (
 	// rapidGracePeriod is how long RapidAPI may run alone before yt-dlp is
 	// started in parallel. Whichever answers first wins.
 	rapidGracePeriod = 10 * time.Second
+	// pussyboxPlayGrace é a vantagem do PussyBox sobre a RapidAPI no .play:
+	// pra link direto ele começa na hora e a RapidAPI só entra se ele não
+	// responder nesse tempo (quem responder primeiro entrega o áudio).
+	pussyboxPlayGrace = 3 * time.Second
 )
 
 func playCacheGet(key string) []byte {
@@ -262,9 +266,9 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 	ch := make(chan audioRes, 2)
 
 	ytStarted := false
-	startYt := func() {
+	startYt := func() bool {
 		if ytStarted {
-			return
+			return false
 		}
 		ytStarted = true
 		go func() {
@@ -277,11 +281,15 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 			d, e := FindAudioFromYtDlp(rootDir, dlQuery)
 			ch <- audioRes{data: d, err: e, src: "yt"}
 		}()
+		return true
 	}
 
-	pending := 0
-	if rapidKey != "" && vid != "" {
-		pending = 1
+	rapidStarted := false
+	startRapid := func() bool {
+		if rapidStarted || rapidKey == "" || vid == "" {
+			return false
+		}
+		rapidStarted = true
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
@@ -292,22 +300,34 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 			d, e := downloadRapidAPIMP3(rapidKey, vid)
 			ch <- audioRes{data: d, err: e, src: "rapid"}
 		}()
-		// Link direto (YouTube ou outra rede): o caminho yt começa junto com
-		// a RapidAPI porque o PussyBox que abre esse caminho é rápido e
-		// grátis — esperar o grace period só atrasava a resposta boa.
-		if pussyboxFastForPlay(dlQuery) {
-			startYt()
-			pending++
-		}
-	} else {
-		startYt()
-		pending = 1
+		return true
 	}
 
-	grace := time.NewTimer(rapidGracePeriod)
+	// Quem sai primeiro:
+	// - link direto (o PussyBox consegue baixar): ele já, e a RapidAPI só
+	//   entra se ele não responder no grace — o link vai pro PussyBox na
+	//   hora e a RapidAPI nem é gasta quando ele responde rápido.
+	// - resto: RapidAPI já (comportamento antigo), yt-dlp no grace/falha.
+	pending := 0
+	pussyFast := pussyboxFastForPlay(dlQuery)
+	if pussyFast {
+		if startYt() {
+			pending++
+		}
+	} else if startRapid() {
+		pending++
+	} else if startYt() {
+		pending++
+	}
+
+	gracePeriod := rapidGracePeriod
+	if pussyFast {
+		gracePeriod = pussyboxPlayGrace
+	}
+	grace := time.NewTimer(gracePeriod)
 	defer grace.Stop()
 	var graceCh <-chan time.Time
-	if !ytStarted {
+	if !ytStarted || !rapidStarted {
 		graceCh = grace.C
 	}
 
@@ -322,17 +342,24 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 			}
 			if r.src == "rapid" {
 				rapidErr = r.err
+				// RapidAPI falhou: yt-dlp entra na hora, sem esperar o grace.
+				if startYt() {
+					pending++
+				}
 			} else {
 				ytErr = r.err
-			}
-			// RapidAPI falhou: yt-dlp entra na hora, sem esperar o grace.
-			if !ytStarted {
-				startYt()
-				pending++
+				// PussyBox/yt-dlp falhou: RapidAPI entra na hora (se houver).
+				if startRapid() {
+					pending++
+				}
 			}
 		case <-graceCh:
-			if !ytStarted {
-				startYt()
+			// Grace estourou sem resposta: entra quem ainda não começou.
+			if pussyFast {
+				if startRapid() {
+					pending++
+				}
+			} else if startYt() {
 				pending++
 			}
 		case <-ctx.Done():
