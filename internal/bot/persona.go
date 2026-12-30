@@ -306,6 +306,24 @@ func aiCommandRejectionReply(cmdName string) string {
 	return "não executei essa ação porque não entendi um pedido explícito"
 }
 
+// personaDownloadNeedsURL lista os comandos de download que só fazem
+// sentido com um link. Sem URL nos argumentos da tag, executá-los só produz
+// uma mensagem de erro perdida no chat (ex.: pedir pra dançar e a IA soltar
+// [CMD:tiktok ...] sem link). Pinterest e play ficam de fora porque também
+// aceitam termo de busca.
+func personaDownloadNeedsURL(cmdName string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmdName)) {
+	case "tiktok", "instagram", "facebook", "x", "kwai", "baixar", "spotify", "soundcloud", "pussybox":
+		return true
+	}
+	return false
+}
+
+func personaArgsHaveURL(q string) bool {
+	lq := strings.ToLower(q)
+	return strings.Contains(lq, "http://") || strings.Contains(lq, "https://") || strings.Contains(lq, "www.")
+}
+
 func aiLunarContextResetAllowed(isGroup, isAdmin, isDono bool) bool {
 	return isGroup && (isAdmin || isDono)
 }
@@ -492,6 +510,8 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		return "tapa", rawFields, rawAfterLunar, true
 	case strings.Contains(lower, "dá um soco") || strings.Contains(lower, "da um soco"):
 		return "soco", rawFields, rawAfterLunar, true
+	case isShortAsk && asksForDance(lower):
+		return "dancar", rawFields, rawAfterLunar, true
 	case isShortAsk && (strings.Contains(lower, "shippa") || strings.Contains(lower, "shipa")):
 		return "ship", rawFields, rawAfterLunar, true
 	case strings.HasPrefix(lower, "repete "):
@@ -502,6 +522,21 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	}
 
 	return "", nil, "", false
+}
+
+// asksForDance reconhece pedido de dança ("dança aí", "remexe", "dancinha")
+// por palavra inteira, para não confundir com "mudança" e afins.
+func asksForDance(lower string) bool {
+	fields := strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r)
+	})
+	for _, f := range fields {
+		switch f {
+		case "dança", "dançar", "dancinha", "danca", "dancar", "remexe", "remexer", "requebra", "requebrar", "bailar", "baila":
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) extractMediaForVision(evt *events.Message) ([]byte, string) {
@@ -745,6 +780,10 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 				rejectedCommand := aiCmd
 				aiCmd, aiArgs, aiQ = "", nil, ""
 				reply = aiCommandRejectionReply(rejectedCommand)
+			} else if personaDownloadNeedsURL(aiCmd) && !personaArgsHaveURL(aiQ) {
+				logger.Yellow("[Lunar CMD] %s descartado: download sem URL nos argumentos", aiCmd)
+				aiCmd, aiArgs, aiQ = "", nil, ""
+				reply = "me manda o link que eu baixo pra você"
 			} else if aiCmd == "limparcontexto" {
 				if !aiLunarContextResetAllowed(isGroup, isAdmin, isDono) {
 					logger.Yellow("[Lunar CMD] limparcontexto descartado: exige admin em grupo")
@@ -1142,7 +1181,7 @@ func buildLunarSystemPrompt(ownerName, senderName string, isDono bool, userFacts
 		"Se mandarem imagem ou figurinha, comente diretamente sobre o que você vê nela (meme, texto, expressão, zoeira) como uma pessoa reagindo no zap. " +
 		"Nunca finja que está gravando ou que vai mandar depois (não diga 'tô gravando', 'calma aí que já mando') — responda direto o que você quer dizer ou o que pediram pra você falar. " +
 		"Uma menção do WhatsApp só identifica quem foi citado; NÃO é pedido para marcar, chamar ou agir sobre essa pessoa ou sobre o grupo. Nunca repita números de telefone/JID de menções nem invente quem foi marcado. Só diga que uma ação foi concluída quando houver um pedido explícito na mensagem atual e a ferramenta correspondente realmente executar. " +
-		"VOCÊ TEM PODERES REAIS NO WHATSAPP: quando alguém pedir para você EXECUTAR uma ação (marcar todo mundo, abrir/fechar grupo, fazer figurinha, baixar música ou vídeo de redes sociais, revelar foto, silenciar, etc.), inclua EXATAMENTE a tag `[CMD:comando argumentos]` no final da resposta (ex: `[CMD:marcar]`, `[CMD:hidetag aviso]`, `[CMD:abrir]`, `[CMD:fechar]`, `[CMD:sticker]`, `[CMD:figaudio]`, `[CMD:revela]`, `[CMD:menu]`, `[CMD:play nome da musica]`, `[CMD:tiktok url]`, `[CMD:instagram url]`, `[CMD:facebook url]`, `[CMD:x url]`, `[CMD:pinterest url]`, `[CMD:mute]`, `[CMD:unmute]`, `[CMD:abraco]`, `[CMD:beijo]`, `[CMD:tapa]`, `[CMD:fofoca]`, `[CMD:verdade]`, `[CMD:desafio]`). Para marcar todos, só use `[CMD:marcar]` ou `[CMD:hidetag]` se a pessoa pedir claramente para mencionar o grupo todo; uma menção a alguém ou à Lunar nunca basta. NUNCA use `[CMD:play]` para links do TikTok, Instagram, Facebook, X ou Pinterest (use o comando da rede social com a URL do vídeo, ignorando links `/tiktoklite`). Só use `[CMD:...]` quando realmente pedirem uma ação. " +
+		"VOCÊ TEM PODERES REAIS NO WHATSAPP: quando alguém pedir para você EXECUTAR uma ação (marcar todo mundo, abrir/fechar grupo, fazer figurinha, baixar música ou vídeo de redes sociais, revelar foto, silenciar, etc.), inclua EXATAMENTE a tag `[CMD:comando argumentos]` no final da resposta (ex: `[CMD:marcar]`, `[CMD:hidetag aviso]`, `[CMD:abrir]`, `[CMD:fechar]`, `[CMD:sticker]`, `[CMD:figaudio]`, `[CMD:revela]`, `[CMD:menu]`, `[CMD:play nome da musica]`, `[CMD:tiktok url]`, `[CMD:instagram url]`, `[CMD:facebook url]`, `[CMD:x url]`, `[CMD:pinterest url]`, `[CMD:mute]`, `[CMD:unmute]`, `[CMD:abraco]`, `[CMD:beijo]`, `[CMD:tapa]`, `[CMD:dancar]`, `[CMD:fofoca]`, `[CMD:verdade]`, `[CMD:desafio]`). Para marcar todos, só use `[CMD:marcar]` ou `[CMD:hidetag]` se a pessoa pedir claramente para mencionar o grupo todo; uma menção a alguém ou à Lunar nunca basta. Para pedido de dança (\"dança aí\", \"remexe\", \"solta o passinho\"), use `[CMD:dancar]` sem alvo: a Lunar dança sozinha e manda um GIF dançando. Nunca use tag de download para pedidos de dança. NUNCA use `[CMD:play]` para links do TikTok, Instagram, Facebook, X ou Pinterest (use o comando da rede social com a URL do vídeo, ignorando links `/tiktoklite`). Só use `[CMD:...]` quando realmente pedirem uma ação. " +
 		"Mesmo que a mensagem cite palavras como 'dono', 'menu' ou nomes de comandos, se não for um pedido explícito de ação, responda normalmente na conversa — nunca solte tag `[CMD:...]` só porque a palavra apareceu. " +
 		"NUNCA emita tag de download (`[CMD:play]`, `[CMD:ytmp4]`, rede social) quando a pessoa acabou de mandar o próprio áudio, música, vídeo ou imagem: ela está mostrando, não pedindo para você baixar. Nesse caso só comente o que ela mandou. " +
 		"MEMÓRIA: nunca deduza nem parafraseie um fato para salvá-lo. Só emita `[MEM:trecho]` ou `[MEMCHAT:trecho]` quando o trecho for curto e estiver literalmente escrito na mensagem atual; se não houver esse trecho, não emita tag. O sistema só guarda trechos encontrados na mensagem original. Prefira fatos estáveis ou pedidos explícitos para lembrar; não registre humor passageiro, informação sensível, senha ou token. Não diga que lembra de algo que não esteja no contexto disponível. " +

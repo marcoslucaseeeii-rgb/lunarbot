@@ -501,16 +501,30 @@ func registerResenha(r *Registry) {
 
 	for _, rx := range reactions {
 		spec := rx
+		desc := fmt.Sprintf("Reação: %s alguém", spec.Verb)
+		if spec.Name == "dancar" {
+			// Dança também funciona sozinha, sem alvo ("dança aí, Lunar").
+			desc = "Reação: dança (sozinha, sem marcar ninguém)"
+		}
 		r.Register(&Command{
 			Name: spec.Name, Aliases: spec.Aliases, Category: "resenha",
-			Description: fmt.Sprintf("Reação: %s alguém", spec.Verb),
+			Description: desc,
 			Execute: func(ctx *Context) error {
 				target := resolveTarget(ctx)
-				if target.IsEmpty() {
+				soloDance := spec.Name == "dancar" && target.IsEmpty()
+				if target.IsEmpty() && !soloDance {
 					return ctx.Reply(fmt.Sprintf("❗ Marque ou responda alguém.\nEx: *%s%s @pessoa*", ctx.Prefix, spec.Name))
 				}
 				ctx.React(spec.Emoji)
-				caption := fmt.Sprintf("%s %s *%s* %s!", spec.Emoji, mentionTag(ctx.Sender), spec.Verb, mentionTag(target))
+				mentions := []string{ctx.Sender.String()}
+				var caption string
+				if soloDance {
+					// "dança aí, Lunar": ela dança sozinha, sem precisar de alvo.
+					caption = fmt.Sprintf("%s *Lunar* dançou pra %s!", spec.Emoji, mentionTag(ctx.Sender))
+				} else {
+					caption = fmt.Sprintf("%s %s *%s* %s!", spec.Emoji, mentionTag(ctx.Sender), spec.Verb, mentionTag(target))
+					mentions = append(mentions, target.String())
+				}
 
 				// 1. Tenta API de GIFs (nekos.best / klipy / giphy / waifu.pics)
 				gifBytes := fetchReactionGIF(ctx.Config, spec.WaifuEP)
@@ -521,10 +535,10 @@ func registerResenha(r *Registry) {
 				}
 				if len(gifBytes) > 0 {
 					if mp4, err := runFFmpeg(ctx, gifBytes, "gif", "mp4", []string{"-movflags", "faststart", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"}); err == nil {
-						return ctx.SendVideo(mp4, caption, true, ctx.Sender.String(), target.String())
+						return ctx.SendVideo(mp4, caption, true, mentions...)
 					}
 				}
-				return ctx.Bot.SendText(ctx.From, caption, ctx.Sender.String(), target.String())
+				return ctx.Bot.SendText(ctx.From, caption, mentions...)
 			},
 		})
 	}
