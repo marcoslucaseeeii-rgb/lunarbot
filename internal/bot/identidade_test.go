@@ -112,7 +112,7 @@ func TestObserveGroupMessageRotulaAutores(t *testing.T) {
 	}
 
 	plain := &events.Message{
-		Info:    events.MessageInfo{Chat: chat, Sender: kaique, PushName: "Kaique"},
+		Info:    types.MessageInfo{Chat: chat, Sender: kaique, PushName: "Kaique"},
 		Message: &waE2E.Message{Conversation: proto.String("Bora jogarrrrr")},
 	}
 	if !c.observeGroupMessage(plain, parts, false) {
@@ -120,7 +120,7 @@ func TestObserveGroupMessageRotulaAutores(t *testing.T) {
 	}
 
 	quoting := &events.Message{
-		Info: events.MessageInfo{Chat: chat, Sender: marcos, PushName: "Marcos Irmão"},
+		Info: types.MessageInfo{Chat: chat, Sender: marcos, PushName: "Marcos Irmão"},
 		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text: proto.String("azideia"),
 			ContextInfo: &waE2E.ContextInfo{
@@ -134,7 +134,7 @@ func TestObserveGroupMessageRotulaAutores(t *testing.T) {
 	}
 
 	triggered := &events.Message{
-		Info:    events.MessageInfo{Chat: chat, Sender: kaique, PushName: "Kaique"},
+		Info:    types.MessageInfo{Chat: chat, Sender: kaique, PushName: "Kaique"},
 		Message: &waE2E.Message{Conversation: proto.String("@Lunar oi")},
 	}
 	if c.observeGroupMessage(triggered, parts, false) {
