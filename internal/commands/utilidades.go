@@ -1024,7 +1024,7 @@ func registerUtilidades(r *Registry) {
 	})
 
 	r.Register(&Command{
-		Name: "enquete", Category: "utilidades", Description: "Cria uma enquete (.enquete Pergunta | Op1 | Op2)",
+		Name: "enquete", Aliases: []string{"votacao", "poll"}, Category: "utilidades", Description: "Cria uma enquete (.enquete Pergunta | Op1 | Op2)",
 		Execute: func(ctx *Context) error {
 			parts := strings.Split(ctx.Q, "|")
 			if len(parts) < 3 {
@@ -1037,8 +1037,18 @@ func registerUtilidades(r *Registry) {
 					opts = append(opts, t)
 				}
 			}
-			msg := ctx.Bot.Raw().BuildPollCreation(q, opts, 1)
-			_, err := ctx.Bot.Raw().SendMessage(context.Background(), ctx.From, msg)
+			// A enquete nativa exige pergunta e ao menos 2 opções:
+			// ".enquete pergunta | |" não pode virar poll inválido (nem
+			// estourar se o Raw() estiver nil, como nos testes).
+			if q == "" || len(opts) < 2 {
+				return ctx.Reply("❗ Use: *.enquete Pergunta | Opção 1 | Opção 2*")
+			}
+			raw := ctx.Bot.Raw()
+			if raw == nil {
+				return fmt.Errorf("cliente WhatsApp não conectado")
+			}
+			msg := raw.BuildPollCreation(q, opts, 1)
+			_, err := raw.SendMessage(context.Background(), ctx.From, msg)
 			return err
 		},
 	})

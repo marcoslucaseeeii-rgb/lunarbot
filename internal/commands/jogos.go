@@ -51,6 +51,27 @@ func claimGame[V comparable](games map[string]V, chat string, answer V) bool {
 	return true
 }
 
+// parseForcaWord valida a palavra sugerida pela IA para o jogo da forca.
+// Conteúdo vazio (a IA às vezes responde só espaços) vira "" em vez de
+// estourar no Fields(w)[0]: quem chama cai para a lista local de palavras.
+func parseForcaWord(content, avoid string) string {
+	w := strings.ToUpper(strings.TrimSpace(stripAccentsForca(content)))
+	fields := strings.Fields(w)
+	if len(fields) == 0 {
+		return ""
+	}
+	w = fields[0]
+	if len(w) < 4 || len(w) > 14 || w == avoid {
+		return ""
+	}
+	for _, r := range w {
+		if r < 'A' || r > 'Z' {
+			return ""
+		}
+	}
+	return w
+}
+
 func fetchAIForcaWord(tema, avoid string) string {
 	groqKey := strings.TrimSpace(os.Getenv("GROQ_API_KEY"))
 	if groqKey == "" {
@@ -87,17 +108,7 @@ func fetchAIForcaWord(tema, avoid string) string {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || len(out.Choices) == 0 {
 		return ""
 	}
-	w := strings.ToUpper(strings.TrimSpace(stripAccentsForca(out.Choices[0].Message.Content)))
-	w = strings.Fields(w)[0]
-	if len(w) < 4 || len(w) > 14 || w == avoid {
-		return ""
-	}
-	for _, r := range w {
-		if r < 'A' || r > 'Z' {
-			return ""
-		}
-	}
-	return w
+	return parseForcaWord(out.Choices[0].Message.Content, avoid)
 }
 
 func fetchJikanForcaWord(tema, avoid string) string {

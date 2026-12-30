@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -653,7 +654,9 @@ func pussyboxAudioToMP3(rootDir string, m pussyboxMedia) []byte {
 	if err := os.WriteFile(inPath, m.Data, 0644); err != nil {
 		return m.Data
 	}
-	if err := exec.Command("ffmpeg", "-y", "-i", inPath, "-vn", "-ab", "192k", outPath).Run(); err != nil {
+	ffCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ffCtx, "ffmpeg", "-y", "-i", inPath, "-vn", "-ab", "192k", outPath).Run(); err != nil {
 		logger.Yellow("[PussyBox] ffmpeg falhou ao converter áudio: %v", err)
 		return m.Data
 	}

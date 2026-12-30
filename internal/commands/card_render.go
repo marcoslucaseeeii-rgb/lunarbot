@@ -386,10 +386,7 @@ func renderRankCard(rootDir, title string, entries []rankEntry, accent color.RGB
 		drawCircleRing(img, 222, y+rowH/2, avR+2, 2, posCol)
 		drawCircularAvatar(img, e.Avatar, 222, y+rowH/2, avR, fmt.Sprintf("%d", e.Pos), posCol)
 
-		name := stripEmojiForFont(e.Name)
-		if len(name) > 22 {
-			name = name[:22] + "..."
-		}
+		name := truncateRunes(stripEmojiForFont(e.Name), 22)
 		drawText(img, fName, 264, y+rowH/2+7, colText, name)
 
 		stat := stripEmojiForFont(e.Stat)
@@ -546,9 +543,7 @@ func renderProfileCard(name, jidTag string, coins, xp, needXP, level, wins, loss
 	if dispName == "" {
 		dispName = "@" + jidTag
 	}
-	if len(dispName) > 22 {
-		dispName = dispName[:22] + "..."
-	}
+	dispName = truncateRunes(dispName, 22)
 	if bgLoaded {
 		drawText(img, fName, 232, 96, colText, dispName)
 		drawText(img, fSub, 275, 138, colMuted, fmt.Sprintf("Nivel %d   •   %s", level, stripEmojiForFont(spouse)))

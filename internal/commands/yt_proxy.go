@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -188,12 +189,17 @@ func isYtDlpRetryableError(out string) bool {
 		strings.Contains(low, "only images are available")
 }
 
+var ytDlpUpdateTimeout = 30 * time.Second
+
 // UpdateYtDlp runs yt-dlp -U when explicitly requested via env YTDLP_AUTO_UPDATE=1.
+// O timeout evita que um yt-dlp travado (rede) segure o .play pra sempre.
 func UpdateYtDlp() error {
 	if os.Getenv("YTDLP_AUTO_UPDATE") != "1" {
 		return nil
 	}
-	return exec.Command("yt-dlp", "-U").Run()
+	ctx, cancel := context.WithTimeout(context.Background(), ytDlpUpdateTimeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "yt-dlp", "-U").Run()
 }
 
 func extractYouTubeID(raw string) string {

@@ -1447,6 +1447,11 @@ func (c *Client) askLunarGemini(chatID, senderJID, senderName, body string, isDo
 		if c.cfg.TavilyAPIKey != "" {
 			searchCount++
 			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						searchResults <- searchResult{source: "Tavily", err: fmt.Errorf("panic: %v", r)}
+					}
+				}()
 				text, err := c.tavilySearch(searchCtx, body)
 				searchResults <- searchResult{source: "Tavily", text: text, err: err}
 			}()
@@ -1454,6 +1459,11 @@ func (c *Client) askLunarGemini(chatID, senderJID, senderName, body string, isDo
 		if c.cfg.SerperAPIKey != "" {
 			searchCount++
 			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						searchResults <- searchResult{source: "Serper", err: fmt.Errorf("panic: %v", r)}
+					}
+				}()
 				text, err := c.serperSearch(searchCtx, body)
 				searchResults <- searchResult{source: "Serper", text: text, err: err}
 			}()
