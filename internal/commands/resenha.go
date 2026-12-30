@@ -295,6 +295,19 @@ func fetchGiphyGIF(apiKey, query string) []byte {
 	return nil
 }
 
+// fetchAcaoGIF busca um GIF por descrição livre (ação inventada pelo usuário
+// ou pela persona). Sem chave de Klipy/Giphy configurada, devolve nil e quem
+// chama avisa que não achou.
+func fetchAcaoGIF(cfg *config.Config, query string) []byte {
+	if cfg == nil {
+		return nil
+	}
+	if b := fetchKlipyGIF(cfg.KlipyAPIKey, query); len(b) > 0 {
+		return b
+	}
+	return fetchGiphyGIF(cfg.GiphyAPIKey, query)
+}
+
 func fetchKlipyGIF(apiKey, query string) []byte {
 	if apiKey == "" || query == "" {
 		return nil
@@ -504,26 +517,23 @@ func registerResenha(r *Registry) {
 
 	for _, rx := range reactions {
 		spec := rx
-		desc := fmt.Sprintf("Reação: %s alguém", spec.Verb)
-		if spec.Solo != "" {
-			// Ação também funciona sozinha, sem alvo ("dança aí, Lunar").
-			desc = fmt.Sprintf("Reação: %s alguém ou sozinha (sem alvo)", spec.Verb)
-		}
+		desc := fmt.Sprintf("Reação: %s alguém ou sozinha (sem alvo)", spec.Verb)
 		r.Register(&Command{
 			Name: spec.Name, Aliases: spec.Aliases, Category: "resenha",
 			Description: desc,
 			Execute: func(ctx *Context) error {
 				target := resolveTarget(ctx)
-				solo := target.IsEmpty() && spec.Solo != ""
-				if target.IsEmpty() && !solo {
-					return ctx.Reply(fmt.Sprintf("❗ Marque ou responda alguém.\nEx: *%s%s @pessoa*", ctx.Prefix, spec.Name))
-				}
 				ctx.React(spec.Emoji)
 				mentions := []string{ctx.Sender.String()}
 				var caption string
-				if solo {
-					// Ação sozinha ("vai dormir, Lunar"): ela faz sem alvo; {alvo} é quem pediu.
-					caption = fmt.Sprintf("%s *Lunar* %s", spec.Emoji, strings.ReplaceAll(spec.Solo, "{alvo}", mentionTag(ctx.Sender)))
+				if target.IsEmpty() {
+					// Ação sozinha ("vai dormir, Lunar" / "me abraça"): ela faz sem
+					// alvo — frase Solo da spec ou o verbo com quem pediu.
+					frase := spec.Solo
+					if frase == "" {
+						frase = spec.Verb + " {alvo}!"
+					}
+					caption = fmt.Sprintf("%s *Lunar* %s", spec.Emoji, strings.ReplaceAll(frase, "{alvo}", mentionTag(ctx.Sender)))
 				} else {
 					caption = fmt.Sprintf("%s %s *%s* %s!", spec.Emoji, mentionTag(ctx.Sender), spec.Verb, mentionTag(target))
 					mentions = append(mentions, target.String())
@@ -545,6 +555,27 @@ func registerResenha(r *Registry) {
 			},
 		})
 	}
+
+	// Ação livre: qualquer descrição vira busca de GIF (Klipy/Giphy).
+	r.Register(&Command{
+		Name: "acao", Aliases: []string{"ação", "act"}, Category: "resenha",
+		Description: "Faz uma ação com GIF buscando pela descrição (.acao backflip)",
+		Execute: func(ctx *Context) error {
+			query := strings.TrimSpace(ctx.Q)
+			if query == "" {
+				return ctx.Reply(fmt.Sprintf("❗ Informe a ação. Ex: *%sacao backflip*", ctx.Prefix))
+			}
+			ctx.React("🎬")
+			gifBytes := fetchAcaoGIF(ctx.Config, query)
+			caption := fmt.Sprintf("🎬 *Lunar* fez: %s!", query)
+			if len(gifBytes) > 0 {
+				if mp4, err := runFFmpeg(ctx, gifBytes, "gif", "mp4", []string{"-movflags", "faststart", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"}); err == nil {
+					return ctx.SendVideo(mp4, caption, true, ctx.Sender.String())
+				}
+			}
+			return ctx.Reply(fmt.Sprintf("😅 Não achei um GIF pra essa ação (%s). Tenta descrever de outro jeito?", query))
+		},
+	})
 
 	meters := []meterSpec{
 		{Name: "gado", Aliases: []string{"gadometro"}, Emoji: "🐂", Label: "gado"},
