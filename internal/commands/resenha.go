@@ -245,11 +245,11 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 }
 
 // participantLabel resolve um nome legível para o card. Sem isso o card
-// mostra o JID.User (número/LID) em vez do nome do contato.
+// mostra o JID.User (número/LID) em vez do nome do contato. O nome do
+// contato vem antes do DisplayName do grupo: é o nome que o WhatsApp
+// renderiza nas menções da legenda, então card e legenda falam da mesma
+// pessoa com o mesmo nome (antes: "lemoretti" no card, "@so-yon" na legenda).
 func participantLabel(ctx *Context, p types.GroupParticipant) string {
-	if n := strings.TrimSpace(p.DisplayName); n != "" {
-		return n
-	}
 	for _, j := range []types.JID{p.PhoneNumber, p.JID, p.LID} {
 		for _, n := range contactNames(ctx, j) {
 			if n = strings.TrimSpace(n); n != "" {
@@ -257,8 +257,39 @@ func participantLabel(ctx *Context, p types.GroupParticipant) string {
 			}
 		}
 	}
+	if n := strings.TrimSpace(p.DisplayName); n != "" {
+		return n
+	}
 	if !p.PhoneNumber.IsEmpty() {
 		return "+" + p.PhoneNumber.User
+	}
+	return "Membro"
+}
+
+// targetLabel resolve o nome legível de um alvo qualquer (participante,
+// remetente ou contato). Os cards de medidor/ship/cantada usavam
+// target.User cru e mostravam "@573505331116" (LID) em vez do nome.
+func targetLabel(ctx *Context, target types.JID) string {
+	if target.IsEmpty() {
+		return "Membro"
+	}
+	if p := groupParticipantFor(ctx, target); p != nil {
+		return participantLabel(ctx, *p)
+	}
+	if ctx != nil && target == ctx.Sender {
+		if n := strings.TrimSpace(ctx.PushName); n != "" {
+			return n
+		}
+	}
+	if ctx != nil {
+		for _, n := range contactNames(ctx, target) {
+			if n = strings.TrimSpace(n); n != "" {
+				return n
+			}
+		}
+	}
+	if target.Server == types.DefaultUserServer && target.User != "" {
+		return "+" + target.User
 	}
 	return "Membro"
 }
@@ -608,8 +639,9 @@ func registerResenha(r *Registry) {
 				}
 				pct := randInt(0, 100)
 				bar := strings.Repeat("█", pct/10) + strings.Repeat("░", 10-(pct/10))
+				label := targetLabel(ctx, target)
 				cap := fmt.Sprintf("%s %s é *%d%% %s*!\n[%s]", ms.Emoji, mentionTag(target), pct, ms.Label, bar)
-				img, err := renderMeterCard(ctx.Config.RootDir, "MEDIDOR: "+strings.ToUpper(ms.Label), "@"+target.User, pct, fmt.Sprintf("%s é %d%% %s!", target.User, pct, ms.Label), colPurple, fetchAvatar(ctx, target))
+				img, err := renderMeterCard(ctx.Config.RootDir, "MEDIDOR: "+strings.ToUpper(ms.Label), "@"+label, pct, fmt.Sprintf("%s é %d%% %s!", label, pct, ms.Label), colPurple, fetchAvatar(ctx, target))
 				return sendCard(ctx, img, err, cap, target.String())
 			},
 		})
@@ -649,7 +681,7 @@ func registerResenha(r *Registry) {
 				comment = "Meio torto, mas vai que..."
 			}
 			cap := fmt.Sprintf("%s *SHIP*\n%s + %s = *%d%%*\n%s", heart, mentionTag(p1), mentionTag(p2), pct, comment)
-			img, err := renderVersusCard("MODO CASAL", "COMPATIBILIDADE", "@"+p1.User, "@"+p2.User, fmt.Sprintf("%d%%", pct), comment, fetchAvatar(ctx, p1), fetchAvatar(ctx, p2), colRose)
+			img, err := renderVersusCard("MODO CASAL", "COMPATIBILIDADE", "@"+targetLabel(ctx, p1), "@"+targetLabel(ctx, p2), fmt.Sprintf("%d%%", pct), comment, fetchAvatar(ctx, p1), fetchAvatar(ctx, p2), colRose)
 			return sendCard(ctx, img, err, cap, p1.String(), p2.String())
 		},
 	})
@@ -694,11 +726,11 @@ func registerResenha(r *Registry) {
 			fromAv := fetchAvatar(ctx, ctx.Sender)
 			if !target.IsEmpty() {
 				toAv := fetchAvatar(ctx, target)
-				img, err := renderCantadaCard(chosen, ctx.Sender.User, target.User, fromAv, toAv)
+				img, err := renderCantadaCard(chosen, targetLabel(ctx, ctx.Sender), targetLabel(ctx, target), fromAv, toAv)
 				cap := fmt.Sprintf("💘 %s para %s: *%s*", mentionTag(ctx.Sender), mentionTag(target), chosen)
 				return sendCard(ctx, img, err, cap, ctx.Sender.String(), target.String())
 			}
-			img, err := renderCantadaCard(chosen, ctx.Sender.User, "", fromAv, nil)
+			img, err := renderCantadaCard(chosen, targetLabel(ctx, ctx.Sender), "", fromAv, nil)
 			return sendCard(ctx, img, err, "💘 "+chosen)
 		},
 	})

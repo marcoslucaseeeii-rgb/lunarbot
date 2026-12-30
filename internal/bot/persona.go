@@ -398,6 +398,152 @@ func closeDanglingLunarReply(reply string) string {
 }
 
 // parseNaturalCommand extracts a bot command from natural language when Lunar is addressed without a prefix.
+// rankWordFields separa palavras originais (com acento, para o tema do
+// ranking) das dobradas (sem acento/lunar, para casar os gatilhos).
+func rankWordFields(s string) (orig, folded []string) {
+	orig = strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) })
+	folded = make([]string, len(orig))
+	for i, w := range orig {
+		folded[i] = normalizedLunarActionText(w)
+	}
+	return orig, folded
+}
+
+func rankLeadFiller(f string) bool {
+	switch f {
+	case "de", "do", "da", "dos", "das", "o", "a", "os", "as", "e", "um", "uma", "uns", "umas", "quem", "mais":
+		return true
+	}
+	return false
+}
+
+func rankTrailFiller(f string) bool {
+	switch f {
+	case "grupo", "galera", "do", "da", "dos", "das", "dele", "dela", "inteiro", "todo", "toda", "lunar", "bot", "lunarbot":
+		return true
+	}
+	return f == ""
+}
+
+// cleanRankThemeText limpa o tema de um ranking: tira preposições da frente
+// e vocativos ("lunar", "bot") e "do grupo" do fim. Era o "gay lunar" que
+// virava título GAY LUNAR (e furava o filtro de participantes do rank gay).
+func cleanRankThemeText(s string) string {
+	orig, folded := rankWordFields(s)
+	start := 0
+	for start < len(folded) && rankLeadFiller(folded[start]) {
+		start++
+	}
+	end := len(folded)
+	for end > start && rankTrailFiller(folded[end-1]) {
+		end--
+	}
+	if start >= end {
+		return ""
+	}
+	return strings.Join(orig[start:end], " ")
+}
+
+// groupRankTheme reconhece pedido de ranking/tabela do grupo em linguagem
+// natural ("faz uma tabela de quem é o mais gay do grupo", "rank gay",
+// "quem é o mais corno do grupo?") e extrai o tema. Sem isso, "tabela"
+// caía na IA, que rodava o medidor individual na pessoa errada.
+func groupRankTheme(body string) (string, bool) {
+	orig, folded := rankWordFields(body)
+	if len(orig) == 0 {
+		return "", false
+	}
+	find := func(w string) int {
+		for i, f := range folded {
+			if f == w {
+				return i
+			}
+		}
+		return -1
+	}
+	trig := -1
+	for i, f := range folded {
+		if f == "tabela" || f == "ranking" || f == "rank" {
+			trig = i
+			break
+		}
+	}
+	maisIdx := find("mais")
+	quemMaisGrupo := find("quem") >= 0 && maisIdx >= 0 && find("grupo") >= 0
+	if trig < 0 && !quemMaisGrupo {
+		return "", false
+	}
+	// Negação antes do gatilho ("não faz tabela") não é pedido.
+	limit := trig
+	if maisIdx >= 0 && (limit < 0 || maisIdx < limit) {
+		limit = maisIdx
+	}
+	for i := 0; i <= limit && i < len(folded); i++ {
+		if folded[i] == "nao" || folded[i] == "nunca" {
+			return "", false
+		}
+	}
+	// Precisa parecer pedido, não comentário sobre tabela ("essa tabela é bonita").
+	requestLike := quemMaisGrupo || trig >= 0 && trig <= 1
+	if !requestLike {
+		switch folded[0] {
+		case "faz", "faca", "fazer", "monta", "cria", "mostra", "manda", "envia", "roda", "gera", "gerar":
+			requestLike = true
+		}
+	}
+	if !requestLike {
+		for i, w := range orig {
+			if folded[i] == "" && lunarMentionRE.MatchString(w) {
+				requestLike = true
+				break
+			}
+		}
+	}
+	if !requestLike {
+		return "", false
+	}
+	collect := func(start, max int) string {
+		var words []string
+		for i := start; i < len(orig) && len(words) < max; i++ {
+			f := folded[i]
+			if len(words) > 0 && (f == "do" || f == "da" || f == "dos" || f == "das" || f == "grupo" || f == "galera") {
+				break
+			}
+			words = append(words, orig[i])
+		}
+		return cleanRankThemeText(strings.Join(words, " "))
+	}
+	if quemMaisGrupo {
+		if theme := collect(maisIdx+1, 3); theme != "" {
+			return theme, true
+		}
+	}
+	if trig >= 0 {
+		start := trig + 1
+		for start < len(folded) && rankLeadFiller(folded[start]) {
+			start++
+		}
+		if theme := collect(start, 4); theme != "" {
+			return theme, true
+		}
+	}
+	return "", false
+}
+
+// groupRankCommandForTheme mapeia o tema para o comando de ranking certo:
+// tema de uma palavra que bate com um rank conhecido ("gay" -> rankgay,
+// com emoji e filtro próprios) usa esse comando; o resto vai pro rankde.
+func (c *Client) groupRankCommandForTheme(theme string) (string, string) {
+	theme = strings.TrimSpace(theme)
+	word := strings.ReplaceAll(normalizedLunarActionText(theme), " ", "")
+	if c != nil && c.registry != nil && word != "" {
+		if cmd := c.registry.Get("rank" + word); cmd != nil {
+			return cmd.Name, ""
+		}
+	}
+	return "rankde", theme
+}
+
 func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string, q string, ok bool) {
 	mentionsLunar := lunarMentionRE.MatchString(body)
 	cleaned := lunarMentionRE.ReplaceAllString(body, " ")
@@ -502,7 +648,16 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	isShortAsk := !isExplain && !strings.Contains(lower, "?") && len(strings.Fields(lower)) <= 6
 	gifTerm, wantsGIF := gifRequestTerm(lower)
 	acaoDesc, wantsAcao := genericActionRequest(lower)
+	rankTheme, wantsRank := groupRankTheme(body)
+	rankCmdName, rankCmdQ := "", ""
+	if wantsRank {
+		rankCmdName, rankCmdQ = c.groupRankCommandForTheme(rankTheme)
+	}
 	switch {
+	case wantsRank && !isExplain:
+		// "tabela/ranking de quem é o mais X do grupo" é ranking do grupo,
+		// nunca o medidor individual (que mirava a mensagem citada).
+		return rankCmdName, strings.Fields(rankCmdQ), rankCmdQ, true
 	case wantsMakeSticker && strings.Contains(lower, "figurinha") && (strings.Contains(lower, "audio") || strings.Contains(lower, "áudio")):
 		return "figaudio", rawFields, rawAfterLunar, true
 	case wantsMakeSticker && strings.Contains(lower, "figurinha") && (strings.Contains(lower, "circulo") || strings.Contains(lower, "círculo") || strings.Contains(lower, "redonda")):

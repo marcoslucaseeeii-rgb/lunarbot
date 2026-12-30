@@ -791,17 +791,15 @@ func (c *Client) handleMessage(evt *events.Message) {
 			lowerBody := strings.ToLower(body)
 			for _, kw := range []string{"ranking ", "rank "} {
 				if idx := strings.Index(lowerBody, kw); idx >= 0 {
-					tema := strings.TrimSpace(body[idx+len(kw):])
-					for _, prep := range []string{"de ", "do ", "da ", "dos ", "das "} {
-						if strings.HasPrefix(strings.ToLower(tema), prep) {
-							tema = strings.TrimSpace(tema[len(prep):])
-							break
-						}
-					}
+					// Limpa o tema (preposição na frente, vocativo "lunar" e
+					// "do grupo" atrás) e manda pro rank certo: "Rank gay lunar"
+					// é o rankgay, não um tema chamado "gay lunar".
+					tema := cleanRankThemeText(body[idx+len(kw):])
 					tl := strings.ToLower(tema)
 					if tema != "" && tl != "coins" && tl != "moedas" && tl != "saldo" && tl != "wins" && tl != "vitorias" && tl != "level" && tl != "nivel" {
-						if cmd := c.registry.Get("rankde"); cmd != nil {
-							c.executeCommand(env, cmd, "rankde", strings.Fields(tema), tema, body)
+						rankCmdName, rankQ := c.groupRankCommandForTheme(tema)
+						if cmd := c.registry.Get(rankCmdName); cmd != nil {
+							c.executeCommand(env, cmd, rankCmdName, strings.Fields(rankQ), rankQ, body)
 							return
 						}
 					}
