@@ -23,6 +23,9 @@ type gifReactionSpec struct {
 	Verb    string
 	GifFile string
 	WaifuEP string
+	// Solo é a frase da ação sozinha (sem alvo); {alvo} vira quem pediu.
+	// Vazio = ação exige marcar/responder alguém.
+	Solo string
 }
 
 type meterSpec struct {
@@ -447,41 +450,41 @@ func registerResenha(r *Registry) {
 		{Name: "cafunecabeca", Aliases: []string{"headpat"}, Emoji: "💆", Verb: "fez cafuné em", GifFile: "carinho_cabeca.gif", WaifuEP: "pat"},
 		{Name: "matar", Aliases: []string{"kill", "executar", "finalizar", "fuzilar"}, Emoji: "🔪", Verb: "eliminou", WaifuEP: "kill"},
 		{Name: "cutucar", Aliases: []string{"poke"}, Emoji: "👉", Verb: "cutucou", WaifuEP: "poke"},
-		{Name: "piscar", Aliases: []string{"wink"}, Emoji: "😉", Verb: "piscou para", WaifuEP: "wink"},
-		{Name: "corar", Aliases: []string{"blush"}, Emoji: "😳", Verb: "corou por causa de", WaifuEP: "blush"},
-		{Name: "assustar", Aliases: []string{"bully"}, Emoji: "👻", Verb: "assustou", WaifuEP: "bully"},
-		{Name: "dancar", Aliases: []string{"dançar", "dance", "danca"}, Emoji: "💃", Verb: "dançou com", WaifuEP: "dance"},
-		{Name: "rir", Aliases: []string{"risada", "laugh"}, Emoji: "😂", Verb: "deu risada com", WaifuEP: "laugh"},
-		{Name: "chorar", Aliases: []string{"choro", "cry"}, Emoji: "😭", Verb: "chorou no ombro de", WaifuEP: "cry"},
-		{Name: "sorrir", Aliases: []string{"sorriso", "smile"}, Emoji: "😊", Verb: "sorriu para", WaifuEP: "smile"},
-		{Name: "acenar", Aliases: []string{"wave"}, Emoji: "👋", Verb: "acenou para", WaifuEP: "wave"},
-		{Name: "aplaudir", Aliases: []string{"palmas", "clap"}, Emoji: "👏", Verb: "aplaudiu", WaifuEP: "clap"},
+		{Name: "piscar", Aliases: []string{"wink"}, Emoji: "😉", Verb: "piscou para", WaifuEP: "wink", Solo: "piscou pra {alvo}!"},
+		{Name: "corar", Aliases: []string{"blush"}, Emoji: "😳", Verb: "corou por causa de", WaifuEP: "blush", Solo: "corou por causa de {alvo}!"},
+		{Name: "assustar", Aliases: []string{"bully"}, Emoji: "👻", Verb: "assustou", WaifuEP: "bully", Solo: "assustou todo mundo!"},
+		{Name: "dancar", Aliases: []string{"dançar", "dance", "danca"}, Emoji: "💃", Verb: "dançou com", WaifuEP: "dance", Solo: "dançou pra {alvo}!"},
+		{Name: "rir", Aliases: []string{"risada", "laugh"}, Emoji: "😂", Verb: "deu risada com", WaifuEP: "laugh", Solo: "riu muito!"},
+		{Name: "chorar", Aliases: []string{"choro", "cry"}, Emoji: "😭", Verb: "chorou no ombro de", WaifuEP: "cry", Solo: "foi chorar um pouquinho no canto..."},
+		{Name: "sorrir", Aliases: []string{"sorriso", "smile"}, Emoji: "😊", Verb: "sorriu para", WaifuEP: "smile", Solo: "sorriu pra {alvo}!"},
+		{Name: "acenar", Aliases: []string{"wave"}, Emoji: "👋", Verb: "acenou para", WaifuEP: "wave", Solo: "acenou pra {alvo}!"},
+		{Name: "aplaudir", Aliases: []string{"palmas", "clap"}, Emoji: "👏", Verb: "aplaudiu", WaifuEP: "clap", Solo: "aplaudiu {alvo} de pé!"},
 		{Name: "tocaai", Aliases: []string{"highfive", "hi5"}, Emoji: "🙌", Verb: "deu um toca aqui em", WaifuEP: "highfive"},
 		{Name: "segurar", Aliases: []string{"handhold", "maosdadas"}, Emoji: "🤝", Verb: "segurou a mão de", WaifuEP: "handhold"},
 		{Name: "bonk", Aliases: []string{"martelo", "martelada", "paulada"}, Emoji: "🔨", Verb: "deu um bonk em", WaifuEP: "bonk"},
 		{Name: "yeet", Aliases: []string{"arremessar"}, Emoji: "🚀", Verb: "arremessou", WaifuEP: "yeet"},
-		{Name: "feliz", Aliases: []string{"happy", "alegre"}, Emoji: "✨", Verb: "ficou feliz por causa de", WaifuEP: "happy"},
+		{Name: "feliz", Aliases: []string{"happy", "alegre"}, Emoji: "✨", Verb: "ficou feliz por causa de", WaifuEP: "happy", Solo: "ficou toda feliz com {alvo}!"},
 		{Name: "encarar", Aliases: []string{"glare", "stare"}, Emoji: "👀", Verb: "encarou", WaifuEP: "glare"},
 		{Name: "tiro", Aliases: []string{"atirar", "shoot", "bala", "pipoco", "headshot"}, Emoji: "🔫", Verb: "atirou em", WaifuEP: "shoot"},
 		{Name: "mama", Aliases: []string{"mamar"}, Emoji: "🍼", Verb: "mamou", WaifuEP: "lick"},
-		{Name: "dormir", Aliases: []string{"soneca", "sleep"}, Emoji: "😴", Verb: "dormiu no colo de", WaifuEP: "sleep"},
-		{Name: "fumar", Aliases: []string{"smoke"}, Emoji: "🚬", Verb: "fumou com", WaifuEP: "smoke"},
-		{Name: "beber", Aliases: []string{"brindar", "cheers"}, Emoji: "🍻", Verb: "brindou com", WaifuEP: "cheers"},
-		{Name: "comer", Aliases: []string{"nom", "lanche"}, Emoji: "🍕", Verb: "dividiu comida com", WaifuEP: "nom"},
-		{Name: "pensar", Aliases: []string{"think"}, Emoji: "🤔", Verb: "ficou pensando em", WaifuEP: "think"},
-		{Name: "pular", Aliases: []string{"jump"}, Emoji: "🦘", Verb: "pulou em cima de", WaifuEP: "jump"},
-		{Name: "correr", Aliases: []string{"run", "fugir"}, Emoji: "🏃", Verb: "correu de", WaifuEP: "run"},
-		{Name: "gritar", Aliases: []string{"scream"}, Emoji: "🗣️", Verb: "gritou com", WaifuEP: "scream"},
-		{Name: "explodir", Aliases: []string{"boom", "explosao"}, Emoji: "💥", Verb: "explodiu", WaifuEP: "boom"},
-		{Name: "congelar", Aliases: []string{"freeze"}, Emoji: "❄️", Verb: "congelou", WaifuEP: "freeze"},
+		{Name: "dormir", Aliases: []string{"soneca", "sleep"}, Emoji: "😴", Verb: "dormiu no colo de", WaifuEP: "sleep", Solo: "foi dormir! Boa noite, {alvo}!"},
+		{Name: "fumar", Aliases: []string{"smoke"}, Emoji: "🚬", Verb: "fumou com", WaifuEP: "smoke", Solo: "foi comprar cigarro e fumar! Já volto, {alvo}!"},
+		{Name: "beber", Aliases: []string{"brindar", "cheers"}, Emoji: "🍻", Verb: "brindou com", WaifuEP: "cheers", Solo: "foi beber um gelado! Um brinde aí, {alvo}!"},
+		{Name: "comer", Aliases: []string{"nom", "lanche"}, Emoji: "🍕", Verb: "dividiu comida com", WaifuEP: "nom", Solo: "foi comer um lanche! Bateu a fome, {alvo}!"},
+		{Name: "pensar", Aliases: []string{"think"}, Emoji: "🤔", Verb: "ficou pensando em", WaifuEP: "think", Solo: "ficou pensando em {alvo}..."},
+		{Name: "pular", Aliases: []string{"jump"}, Emoji: "🦘", Verb: "pulou em cima de", WaifuEP: "jump", Solo: "pulou de alegria!"},
+		{Name: "correr", Aliases: []string{"run", "fugir"}, Emoji: "🏃", Verb: "correu de", WaifuEP: "run", Solo: "saiu correndo!"},
+		{Name: "gritar", Aliases: []string{"scream"}, Emoji: "🗣️", Verb: "gritou com", WaifuEP: "scream", Solo: "gritou!"},
+		{Name: "explodir", Aliases: []string{"boom", "explosao"}, Emoji: "💥", Verb: "explodiu", WaifuEP: "boom", Solo: "explodiu!"},
+		{Name: "congelar", Aliases: []string{"freeze"}, Emoji: "❄️", Verb: "congelou", WaifuEP: "freeze", Solo: "congelou!"},
 		{Name: "queimar", Aliases: []string{"fogo", "fire"}, Emoji: "🔥", Verb: "tacou fogo em", WaifuEP: "fire"},
-		{Name: "reviver", Aliases: []string{"revive"}, Emoji: "✨", Verb: "reviveu", WaifuEP: "revive"},
+		{Name: "reviver", Aliases: []string{"revive"}, Emoji: "✨", Verb: "reviveu", WaifuEP: "revive", Solo: "reviveu!"},
 		{Name: "banir", Aliases: []string{"ban_fun"}, Emoji: "🔨", Verb: "baniu", WaifuEP: "ban"},
 		{Name: "pisar", Aliases: []string{"pisao"}, Emoji: "🥾", Verb: "pisou em", WaifuEP: "kick"},
 		{Name: "empurrar", Aliases: []string{"push"}, Emoji: "💨", Verb: "empurrou", WaifuEP: "yeet"},
 		{Name: "sufocar", Aliases: []string{"aperto"}, Emoji: "😵", Verb: "sufocou", WaifuEP: "kill"},
 		{Name: "hipnotizar", Aliases: []string{"hipnose"}, Emoji: "🌀", Verb: "hipnotizou", WaifuEP: "stare"},
-		{Name: "abencoar", Aliases: []string{"abençoar", "bencao"}, Emoji: "🙏", Verb: "abençoou", WaifuEP: "happy"},
+		{Name: "abencoar", Aliases: []string{"abençoar", "bencao"}, Emoji: "🙏", Verb: "abençoou", WaifuEP: "happy", Solo: "abençoou {alvo}!"},
 		{Name: "amaldicoar", Aliases: []string{"amaldiçoar", "praga"}, Emoji: "🔮", Verb: "amaldiçoou", WaifuEP: "bully"},
 		{Name: "investigar", Aliases: []string{"stalkear"}, Emoji: "🔍", Verb: "investigou", WaifuEP: "glare"},
 		{Name: "proteger", Aliases: []string{"escudo"}, Emoji: "🛡️", Verb: "protegeu", WaifuEP: "cuddle"},
@@ -493,34 +496,34 @@ func registerResenha(r *Registry) {
 		{Name: "espiar", Aliases: []string{"peek"}, Emoji: "🫣", Verb: "espiou", WaifuEP: "peek"},
 		{Name: "agarrar", Aliases: []string{"grab"}, Emoji: "🫶", Verb: "agarrou", WaifuEP: "hug"},
 		{Name: "soltar", Aliases: []string{"largar"}, Emoji: "🎈", Verb: "soltou", WaifuEP: "yeet"},
-		{Name: "treinar", Aliases: []string{"treino"}, Emoji: "🏋️", Verb: "treinou com", WaifuEP: "highfive"},
-		{Name: "cantar", Aliases: []string{"serenata"}, Emoji: "🎤", Verb: "cantou para", WaifuEP: "happy"},
-		{Name: "cozinhar", Aliases: []string{"jantar"}, Emoji: "🍳", Verb: "cozinhou para", WaifuEP: "nom"},
-		{Name: "desenhar", Aliases: []string{"retrato"}, Emoji: "✏️", Verb: "desenhou", WaifuEP: "smile"},
+		{Name: "treinar", Aliases: []string{"treino"}, Emoji: "🏋️", Verb: "treinou com", WaifuEP: "highfive", Solo: "foi treinar!"},
+		{Name: "cantar", Aliases: []string{"serenata"}, Emoji: "🎤", Verb: "cantou para", WaifuEP: "happy", Solo: "cantou pra {alvo}!"},
+		{Name: "cozinhar", Aliases: []string{"jantar"}, Emoji: "🍳", Verb: "cozinhou para", WaifuEP: "nom", Solo: "foi cozinhar!"},
+		{Name: "desenhar", Aliases: []string{"retrato"}, Emoji: "✏️", Verb: "desenhou", WaifuEP: "smile", Solo: "foi desenhar!"},
 	}
 
 	for _, rx := range reactions {
 		spec := rx
 		desc := fmt.Sprintf("Reação: %s alguém", spec.Verb)
-		if spec.Name == "dancar" {
-			// Dança também funciona sozinha, sem alvo ("dança aí, Lunar").
-			desc = "Reação: dança (sozinha, sem marcar ninguém)"
+		if spec.Solo != "" {
+			// Ação também funciona sozinha, sem alvo ("dança aí, Lunar").
+			desc = fmt.Sprintf("Reação: %s alguém ou sozinha (sem alvo)", spec.Verb)
 		}
 		r.Register(&Command{
 			Name: spec.Name, Aliases: spec.Aliases, Category: "resenha",
 			Description: desc,
 			Execute: func(ctx *Context) error {
 				target := resolveTarget(ctx)
-				soloDance := spec.Name == "dancar" && target.IsEmpty()
-				if target.IsEmpty() && !soloDance {
+				solo := target.IsEmpty() && spec.Solo != ""
+				if target.IsEmpty() && !solo {
 					return ctx.Reply(fmt.Sprintf("❗ Marque ou responda alguém.\nEx: *%s%s @pessoa*", ctx.Prefix, spec.Name))
 				}
 				ctx.React(spec.Emoji)
 				mentions := []string{ctx.Sender.String()}
 				var caption string
-				if soloDance {
-					// "dança aí, Lunar": ela dança sozinha, sem precisar de alvo.
-					caption = fmt.Sprintf("%s *Lunar* dançou pra %s!", spec.Emoji, mentionTag(ctx.Sender))
+				if solo {
+					// Ação sozinha ("vai dormir, Lunar"): ela faz sem alvo; {alvo} é quem pediu.
+					caption = fmt.Sprintf("%s *Lunar* %s", spec.Emoji, strings.ReplaceAll(spec.Solo, "{alvo}", mentionTag(ctx.Sender)))
 				} else {
 					caption = fmt.Sprintf("%s %s *%s* %s!", spec.Emoji, mentionTag(ctx.Sender), spec.Verb, mentionTag(target))
 					mentions = append(mentions, target.String())
