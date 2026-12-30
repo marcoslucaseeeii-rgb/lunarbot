@@ -447,6 +447,8 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	// Loose keyword intents (menu, beijo, revela...) only count in a short
 	// message that is not a question; in longer talk the word is just a word.
 	isShortAsk := !isExplain && !strings.Contains(lower, "?") && len(strings.Fields(lower)) <= 6
+	gifTerm, wantsGIF := gifRequestTerm(lower)
+	acaoDesc, wantsAcao := genericActionRequest(lower)
 	switch {
 	case wantsMakeSticker && strings.Contains(lower, "figurinha") && (strings.Contains(lower, "audio") || strings.Contains(lower, "áudio")):
 		return "figaudio", rawFields, rawAfterLunar, true
@@ -514,6 +516,10 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		return "dancar", rawFields, rawAfterLunar, true
 	case isShortAsk && soloActionCommand(lower) != "":
 		return soloActionCommand(lower), rawFields, rawAfterLunar, true
+	case isShortAsk && wantsGIF:
+		return "gif", strings.Fields(gifTerm), gifTerm, true
+	case isShortAsk && wantsAcao:
+		return "acao", strings.Fields(acaoDesc), acaoDesc, true
 	case isShortAsk && (strings.Contains(lower, "shippa") || strings.Contains(lower, "shipa")):
 		return "ship", rawFields, rawAfterLunar, true
 	case strings.HasPrefix(lower, "repete "):
@@ -581,6 +587,40 @@ func soloActionCommand(lower string) string {
 		}
 	}
 	return ""
+}
+
+// genericActionRequest reconhece pedido de ação inventada ("faz um backflip",
+// "imita um gato", "finge que é uma galinha") e devolve a descrição para o
+// comando acao buscar o GIF. "faz um favor" não conta.
+func genericActionRequest(lower string) (string, bool) {
+	for _, pfx := range []string{"faz um ", "faz uma ", "imita ", "imitar ", "finge que ", "fingindo que ", "brinca de ", "brinque de "} {
+		idx := strings.Index(lower, pfx)
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimRight(strings.TrimSpace(lower[idx+len(pfx):]), ".!?")
+		if rest == "" || rest == "favor" || strings.HasPrefix(rest, "favor ") || rest == "isso" || strings.HasPrefix(rest, "isso ") {
+			return "", false
+		}
+		return rest, true
+	}
+	return "", false
+}
+
+// gifRequestTerm reconhece "manda um gif de X" / "gif de X" e devolve o termo.
+func gifRequestTerm(lower string) (string, bool) {
+	for _, pfx := range []string{"um gif de ", "uma gif de ", "gif de ", "gifs de "} {
+		idx := strings.Index(lower, pfx)
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimRight(strings.TrimSpace(lower[idx+len(pfx):]), ".!?")
+		if len([]rune(rest)) >= 2 {
+			return rest, true
+		}
+		return "", false
+	}
+	return "", false
 }
 
 func (c *Client) extractMediaForVision(evt *events.Message) ([]byte, string) {
@@ -1225,7 +1265,7 @@ func buildLunarSystemPrompt(ownerName, senderName string, isDono bool, userFacts
 		"Se mandarem imagem ou figurinha, comente diretamente sobre o que você vê nela (meme, texto, expressão, zoeira) como uma pessoa reagindo no zap. " +
 		"Nunca finja que está gravando ou que vai mandar depois (não diga 'tô gravando', 'calma aí que já mando') — responda direto o que você quer dizer ou o que pediram pra você falar. " +
 		"Uma menção do WhatsApp só identifica quem foi citado; NÃO é pedido para marcar, chamar ou agir sobre essa pessoa ou sobre o grupo. Nunca repita números de telefone/JID de menções nem invente quem foi marcado. Só diga que uma ação foi concluída quando houver um pedido explícito na mensagem atual e a ferramenta correspondente realmente executar. " +
-		"VOCÊ TEM PODERES REAIS NO WHATSAPP: quando alguém pedir para você EXECUTAR uma ação (marcar todo mundo, abrir/fechar grupo, fazer figurinha, baixar música ou vídeo de redes sociais, revelar foto, silenciar, etc.), inclua EXATAMENTE a tag `[CMD:comando argumentos]` no final da resposta (ex: `[CMD:marcar]`, `[CMD:hidetag aviso]`, `[CMD:abrir]`, `[CMD:fechar]`, `[CMD:sticker]`, `[CMD:figaudio]`, `[CMD:revela]`, `[CMD:menu]`, `[CMD:play nome da musica]`, `[CMD:tiktok url]`, `[CMD:instagram url]`, `[CMD:facebook url]`, `[CMD:x url]`, `[CMD:pinterest url]`, `[CMD:mute]`, `[CMD:unmute]`, `[CMD:abraco]`, `[CMD:beijo]`, `[CMD:tapa]`, `[CMD:dancar]`, `[CMD:fofoca]`, `[CMD:verdade]`, `[CMD:desafio]`). Para marcar todos, só use `[CMD:marcar]` ou `[CMD:hidetag]` se a pessoa pedir claramente para mencionar o grupo todo; uma menção a alguém ou à Lunar nunca basta. Para pedido de dança (\"dança aí\", \"remexe\", \"solta o passinho\"), use `[CMD:dancar]` sem alvo: a Lunar dança sozinha e manda um GIF dançando. Nunca use tag de download para pedidos de dança. Você também pode fazer ações sozinha, sem alvo, quando pedirem pra você fazer algo ('vai dormir', 'vai comprar cigarro', 'canta pra mim', 'ri aí'): use a tag da ação sem alvo ([CMD:dormir], [CMD:fumar], [CMD:comer], [CMD:beber], [CMD:cantar], [CMD:rir], [CMD:sorrir], [CMD:chorar], [CMD:feliz], [CMD:acenar], [CMD:aplaudir], [CMD:piscar], [CMD:corar], [CMD:pensar], [CMD:pular], [CMD:correr], [CMD:gritar], [CMD:treinar], [CMD:cozinhar], [CMD:desenhar], [CMD:congelar], [CMD:reviver], [CMD:abencoar], [CMD:assustar], [CMD:explodir]). Se pedirem uma ação que não existe no catálogo (ex: 'faz um backflip', 'imita um gato'), use `[CMD:acao descrição curta em inglês]` (ex: `[CMD:acao backflip]`, `[CMD:acao cat dance]`): ela busca um GIF da ação. NUNCA use `[CMD:play]` para links do TikTok, Instagram, Facebook, X ou Pinterest (use o comando da rede social com a URL do vídeo, ignorando links `/tiktoklite`). Só use `[CMD:...]` quando realmente pedirem uma ação. " +
+		"VOCÊ TEM PODERES REAIS NO WHATSAPP: quando alguém pedir para você EXECUTAR uma ação (marcar todo mundo, abrir/fechar grupo, fazer figurinha, baixar música ou vídeo de redes sociais, revelar foto, silenciar, etc.), inclua EXATAMENTE a tag `[CMD:comando argumentos]` no final da resposta (ex: `[CMD:marcar]`, `[CMD:hidetag aviso]`, `[CMD:abrir]`, `[CMD:fechar]`, `[CMD:sticker]`, `[CMD:figaudio]`, `[CMD:revela]`, `[CMD:menu]`, `[CMD:play nome da musica]`, `[CMD:tiktok url]`, `[CMD:instagram url]`, `[CMD:facebook url]`, `[CMD:x url]`, `[CMD:pinterest url]`, `[CMD:mute]`, `[CMD:unmute]`, `[CMD:abraco]`, `[CMD:beijo]`, `[CMD:tapa]`, `[CMD:dancar]`, `[CMD:fofoca]`, `[CMD:verdade]`, `[CMD:desafio]`). Para marcar todos, só use `[CMD:marcar]` ou `[CMD:hidetag]` se a pessoa pedir claramente para mencionar o grupo todo; uma menção a alguém ou à Lunar nunca basta. Para pedido de dança (\"dança aí\", \"remexe\", \"solta o passinho\"), use `[CMD:dancar]` sem alvo: a Lunar dança sozinha e manda um GIF dançando. Nunca use tag de download para pedidos de dança. Você também pode fazer ações sozinha, sem alvo, quando pedirem pra você fazer algo ('vai dormir', 'vai comprar cigarro', 'canta pra mim', 'ri aí'): use a tag da ação sem alvo ([CMD:dormir], [CMD:fumar], [CMD:comer], [CMD:beber], [CMD:cantar], [CMD:rir], [CMD:sorrir], [CMD:chorar], [CMD:feliz], [CMD:acenar], [CMD:aplaudir], [CMD:piscar], [CMD:corar], [CMD:pensar], [CMD:pular], [CMD:correr], [CMD:gritar], [CMD:treinar], [CMD:cozinhar], [CMD:desenhar], [CMD:congelar], [CMD:reviver], [CMD:abencoar], [CMD:assustar], [CMD:explodir]). Você consegue fazer QUALQUER ação que pedirem, não só as do catálogo: se não houver comando exato, use a ferramenta mais próxima — reação sozinha do catálogo, `[CMD:acao ...]` pra ação inventada, `[CMD:gif ...]` pra 'manda um gif de X', `[CMD:sticker]` pra figurinha, `[CMD:play ...]` pra música. Nunca responda só com texto quando der pra executar algo, e nunca diga 'não consigo' sem tentar a ferramenta mais próxima; só negue o que é impossível de verdade (ligar pra alguém, sair do chat). Se pedirem uma ação que não existe no catálogo (ex: 'faz um backflip', 'imita um gato'), use `[CMD:acao descrição curta em inglês]` (ex: `[CMD:acao backflip]`, `[CMD:acao cat dance]`): ela busca um GIF da ação. NUNCA use `[CMD:play]` para links do TikTok, Instagram, Facebook, X ou Pinterest (use o comando da rede social com a URL do vídeo, ignorando links `/tiktoklite`). Só use `[CMD:...]` quando realmente pedirem uma ação. " +
 		"Mesmo que a mensagem cite palavras como 'dono', 'menu' ou nomes de comandos, se não for um pedido explícito de ação, responda normalmente na conversa — nunca solte tag `[CMD:...]` só porque a palavra apareceu. " +
 		"NUNCA emita tag de download (`[CMD:play]`, `[CMD:ytmp4]`, rede social) quando a pessoa acabou de mandar o próprio áudio, música, vídeo ou imagem: ela está mostrando, não pedindo para você baixar. Nesse caso só comente o que ela mandou. " +
 		"MEMÓRIA: nunca deduza nem parafraseie um fato para salvá-lo. Só emita `[MEM:trecho]` ou `[MEMCHAT:trecho]` quando o trecho for curto e estiver literalmente escrito na mensagem atual; se não houver esse trecho, não emita tag. O sistema só guarda trechos encontrados na mensagem original. Prefira fatos estáveis ou pedidos explícitos para lembrar; não registre humor passageiro, informação sensível, senha ou token. Não diga que lembra de algo que não esteja no contexto disponível. " +
