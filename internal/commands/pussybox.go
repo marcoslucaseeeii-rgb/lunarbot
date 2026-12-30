@@ -23,10 +23,12 @@ import (
 // servidor deles. Grátis, sem chave. Suporta TikTok, Instagram, YouTube, X,
 // Threads, Kwai, Pinterest, Spotify e SoundCloud — inclusive link curto.
 //
-// Fluxo: POST /api/v1/jobs {url, quality, wait:"media"} -> com o post pronto,
-// GET /api/v1/posts/{id} traz media[]/audio/music.tracks[] com downloadUrl.
-// Sem post na resposta, fazemos polling de GET /api/v1/jobs/{id} e usamos as
-// "parts" assim que ficam prontas (o áudio/vídeo chega antes da transcrição).
+// Fluxo: POST /api/v1/jobs {url, quality} -> polling de GET /api/v1/jobs/{id}
+// usando cada "part" assim que fica pronta (o áudio chega antes do vídeo
+// terminar e muito antes da transcrição); com o job done, GET
+// /api/v1/posts/{id} traz media[]/audio/music.tracks[] com downloadUrl.
+// (Nada de wait:"media": ele segura a resposta até a mídia inteira ficar
+// pronta — pra .play só o áudio interessa, e polling entrega na hora.)
 //
 // Limites do serviço (por IP): 60 jobs/10min, 6 a cada 30s por rede. Por isso
 // aqui não há retry agressivo: em 429 a gente só repassa o erro, e quem chama
@@ -159,6 +161,39 @@ type pussyboxPostData struct {
 	Media    []pussyboxFileRef `json:"media"`
 	Audio    *pussyboxFileRef  `json:"audio"`
 	Music    *pussyboxMusic    `json:"music"`
+}
+
+// UnmarshalJSON tolerante: o resumo do post que vem no job traz "media" como
+// CONTAGEM (número) e "audio" como BOOL — ex.: {"media":1,"audio":true,
+// "api":"https://pussybox.moe/api/v1/posts/abc"} — enquanto o detalhe (GET
+// /api/v1/posts/{id}) traz media[] e audio{...}. Aceitar os dois formatos é
+// obrigatório: sem isso o decode falha (HTTP 200!) e o download já feito pelo
+// PussyBox é jogado fora.
+func (p *pussyboxPostData) UnmarshalJSON(data []byte) error {
+	type Alias pussyboxPostData
+	aux := &struct {
+		Media json.RawMessage `json:"media"`
+		Audio json.RawMessage `json:"audio"`
+		*Alias
+	}{Alias: (*Alias)(p)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	p.Media = nil
+	p.Audio = nil
+	if len(aux.Media) > 0 && aux.Media[0] == '[' {
+		if err := json.Unmarshal(aux.Media, &p.Media); err != nil {
+			return err
+		}
+	}
+	if len(aux.Audio) > 0 && aux.Audio[0] == '{' {
+		var audio pussyboxFileRef
+		if err := json.Unmarshal(aux.Audio, &audio); err != nil {
+			return err
+		}
+		p.Audio = &audio
+	}
+	return nil
 }
 
 type pussyboxJobRef struct {
@@ -447,21 +482,26 @@ func (c *pussyboxClient) download(rawURL, want string, maxBytes int64) (pussybox
 	data, status, err := c.do(http.MethodPost, c.base+"/api/v1/jobs", map[string]any{
 		"url":     rawURL,
 		"quality": c.quality,
-		"wait":    "media",
 	})
 	if err != nil {
 		return pussyboxMedia{}, fmt.Errorf("PussyBox: %w", err)
 	}
 	var res pussyboxJobResponse
 	if err := json.Unmarshal(data, &res); err != nil {
+		snippet := string(data)
+		if len(snippet) > 300 {
+			snippet = snippet[:300]
+		}
+		logger.Yellow("[PussyBox] criação do job não decodificou (HTTP %d): %s", status, snippet)
 		return pussyboxMedia{}, fmt.Errorf("PussyBox: resposta inválida ao criar o job (HTTP %d)", status)
 	}
 	if !res.Success {
 		return pussyboxMedia{}, pussyboxErr(res.Status, res.Message, res.Solution)
 	}
 
-	// wait:"media" já volta com o post quando a mídia está pronta. Se media/
-	// audio vierem inline aproveita; senão busca o detalhe completo do post.
+	// Se a resposta já trouxer o post utilizável (media/audio inline), usa;
+	// senão busca o detalhe completo. Sem mídia aqui, o polling abaixo pega
+	// as parts assim que ficam prontas.
 	if res.Post != nil {
 		if media, found, err := c.mediaFromPost(res.Post, want, maxBytes); err == nil && found {
 			return media, nil

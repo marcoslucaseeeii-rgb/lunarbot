@@ -83,6 +83,21 @@ func (f *pussyboxFake) handler() http.Handler {
 						"api":  base + "/api/v1/posts/post123",
 					},
 				})
+			case "summarypost":
+				// Formato REAL do resumo pós-job (bug pego em produção): media é
+				// contagem e audio é bool. O parser antigo falhava o decode
+				// inteiro (HTTP 200) e jogava fora o download já feito.
+				pussyboxFakeWriteJSON(w, 200, map[string]any{
+					"success": true,
+					"job":     map[string]any{"id": "job123", "state": "done", "progress": 1},
+					"post": map[string]any{
+						"id": "post123", "platform": "youtube", "type": "video",
+						"username": "camila", "media": 1, "audio": true,
+						"page": base + "/youtube/post123",
+						"api":  base + "/api/v1/posts/post123",
+					},
+					"ready": []string{"info", "video", "audio"},
+				})
 			default: // jobparts, jobdone, jobfailed: começa como job assíncrono
 				pussyboxFakeWriteJSON(w, 202, map[string]any{
 					"success": true,
@@ -280,7 +295,7 @@ func TestPussyBoxSupportedURL(t *testing.T) {
 	}
 }
 
-func TestPussyBoxDownloadVideoWaitsMedia(t *testing.T) {
+func TestPussyBoxDownloadVideoFromPostDetail(t *testing.T) {
 	fake := newPussyBoxFake("post", "video")
 	c := pussyboxTestClient(t, fake)
 
@@ -295,8 +310,8 @@ func TestPussyBoxDownloadVideoWaitsMedia(t *testing.T) {
 		t.Fatalf("título = %q, quer %q", media.Title, "Pin legal")
 	}
 	_, body, _ := fake.counts()
-	if !strings.Contains(body, `"wait":"media"`) || !strings.Contains(body, `"quality":"medium"`) {
-		t.Fatalf("corpo do job sem wait/quality: %s", body)
+	if strings.Contains(body, `"wait"`) || !strings.Contains(body, `"quality":"medium"`) {
+		t.Fatalf("corpo do job deveria ir sem wait (polling) e com quality: %s", body)
 	}
 	if !strings.Contains(body, "pinterest.com/pin/123") {
 		t.Fatalf("job criado com a URL errada: %s", body)
@@ -470,5 +485,21 @@ func TestPussyBoxAudioToMP3Passthrough(t *testing.T) {
 	video := pussyboxMedia{Data: data, Kind: "video", ContentType: "video/mp4", Name: "v.mp4"}
 	if got := pussyboxAudioToMP3(t.TempDir(), video); !bytes.Equal(got, data) {
 		t.Fatal("não-áudio não deveria ser convertido aqui")
+	}
+}
+
+// Regressão do log de produção: a criação do job voltou HTTP 200 com o post
+// em formato de resumo ({"media":1,"audio":true,...}) e o decode falhava
+// inteiro — "resposta inválida ao criar o job". Tem que seguir pro detalhe.
+func TestPussyBoxSummaryPostShape(t *testing.T) {
+	fake := newPussyBoxFake("summarypost", "video")
+	c := pussyboxTestClient(t, fake)
+
+	media, err := c.download("https://www.youtube.com/watch?v=W1uBAwo2sFs", pussyboxWantAudio, pussyboxMaxAudioBytes)
+	if err != nil {
+		t.Fatalf("download com post-resumo: %v", err)
+	}
+	if media.Kind != "audio" || !bytes.Equal(media.Data, fake.audioData) {
+		t.Fatalf("áudio inesperado: kind=%q len=%d", media.Kind, len(media.Data))
 	}
 }
