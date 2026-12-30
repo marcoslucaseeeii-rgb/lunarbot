@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"nyxbot-go/internal/config"
 
@@ -23,6 +25,9 @@ type gifReactionSpec struct {
 	Verb    string
 	GifFile string
 	WaifuEP string
+	// Solo é a frase da ação sozinha (sem alvo); {alvo} vira quem pediu.
+	// Vazio = ação exige marcar/responder alguém.
+	Solo string
 }
 
 type meterSpec struct {
@@ -111,6 +116,11 @@ func looksLikeFemaleName(name string) bool {
 		return false
 	}
 	first := strings.Fields(s)[0]
+	first = strings.TrimLeftFunc(first, func(r rune) bool { return !unicode.IsLetter(r) })
+	first = strings.TrimRightFunc(first, func(r rune) bool { return !unicode.IsLetter(r) })
+	if first == "" {
+		return false
+	}
 	femaleExact := map[string]bool{
 		"bia": true, "ana": true, "karol": true, "carol": true, "andressa": true,
 		"maria": true, "julia": true, "júlia": true, "larissa": true, "camila": true,
@@ -132,6 +142,38 @@ func looksLikeFemaleName(name string) bool {
 	return false
 }
 
+// rankLimitFromQuery entende "top 10"/"10" no argumento do comando de
+// ranking (o ".rankgay top 10" era ignorado e saíam sempre 5). Qualquer
+// outra coisa (tema livre do rankde, por exemplo) mantém o padrão.
+func rankLimitFromQuery(q string, def int) int {
+	var nums []int
+	for _, tok := range strings.Fields(strings.ToLower(q)) {
+		switch tok {
+		case "top", "primeiros", "primeiras", "mostra", "quero", "de", "do", "da", "dos", "das":
+			continue
+		}
+		t := strings.Trim(tok, ",.:;!?")
+		if strings.HasPrefix(t, "top") && len(t) > 3 {
+			t = t[3:]
+		}
+		n, err := strconv.Atoi(t)
+		if err != nil {
+			return def
+		}
+		nums = append(nums, n)
+	}
+	if len(nums) != 1 {
+		return def
+	}
+	if nums[0] < 2 {
+		return 2
+	}
+	if nums[0] > 10 {
+		return 10
+	}
+	return nums[0]
+}
+
 // runZoeiraRank sorteia participantes do grupo e monta um ranking com
 // percentuais aleatórios. statLabel vazio omite o rótulo (usado pelo .topgado).
 func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
@@ -149,7 +191,10 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 		}
 		parts = withoutBot
 	}
-	if strings.EqualFold(title, "gay") {
+	// O filtro é pelo rótulo da estatística: o título do .rankgay é
+	// "RANK GAY", então comparar o título nunca filtrava (Andressa e
+	// so-yon entravam no rank gay).
+	if strings.EqualFold(statLabel, "gay") {
 		onlyMen := make([]types.GroupParticipant, 0, len(parts))
 		for _, p := range parts {
 			nome := ctx.DB.GetUser(p.JID.String()).Nome
@@ -165,6 +210,11 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 						}
 					}
 				}
+			}
+			if nome == "" {
+				// Sem nome no banco/contato (comum em grupo LID), o rótulo do
+				// participante (push name/DisplayName) ainda identifica.
+				nome = participantLabel(ctx, p)
 			}
 			if !looksLikeFemaleName(nome) {
 				onlyMen = append(onlyMen, p)
@@ -199,7 +249,7 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 	shuffled := append(fresh, repeated...)
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("%s *%s DO GRUPO*\n\n", emoji, strings.ToUpper(title)))
-	limit := 5
+	limit := rankLimitFromQuery(ctx.Q, 5)
 	if len(shuffled) < limit {
 		limit = len(shuffled)
 	}
@@ -242,20 +292,57 @@ func runZoeiraRank(ctx *Context, emoji, title, statLabel string) error {
 }
 
 // participantLabel resolve um nome legível para o card. Sem isso o card
-// mostra o JID.User (número/LID) em vez do nome do contato.
+// mostra o JID.User (número/LID) em vez do nome do contato. O nome do
+// contato vem antes do DisplayName do grupo: é o nome que o WhatsApp
+// renderiza nas menções da legenda, então card e legenda falam da mesma
+// pessoa com o mesmo nome (antes: "lemoretti" no card, "@so-yon" na legenda).
+// labelHasLetterOrDigit rejeita rótulos só de emoji/símbolos: a fonte do
+// card os apaga e a linha saía em branco (avatar sem nome).
+func labelHasLetterOrDigit(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+}
+
 func participantLabel(ctx *Context, p types.GroupParticipant) string {
-	if n := strings.TrimSpace(p.DisplayName); n != "" {
-		return n
-	}
 	for _, j := range []types.JID{p.PhoneNumber, p.JID, p.LID} {
 		for _, n := range contactNames(ctx, j) {
+			if n = strings.TrimSpace(n); n != "" && labelHasLetterOrDigit(n) {
+				return n
+			}
+		}
+	}
+	if n := strings.TrimSpace(p.DisplayName); n != "" && labelHasLetterOrDigit(n) {
+		return n
+	}
+	if !p.PhoneNumber.IsEmpty() {
+		return "+" + p.PhoneNumber.User
+	}
+	return "Membro"
+}
+
+// targetLabel resolve o nome legível de um alvo qualquer (participante,
+// remetente ou contato). Os cards de medidor/ship/cantada usavam
+// target.User cru e mostravam "@573505331116" (LID) em vez do nome.
+func targetLabel(ctx *Context, target types.JID) string {
+	if target.IsEmpty() {
+		return "Membro"
+	}
+	if p := groupParticipantFor(ctx, target); p != nil {
+		return participantLabel(ctx, *p)
+	}
+	if ctx != nil && target == ctx.Sender {
+		if n := strings.TrimSpace(ctx.PushName); n != "" {
+			return n
+		}
+	}
+	if ctx != nil {
+		for _, n := range contactNames(ctx, target) {
 			if n = strings.TrimSpace(n); n != "" {
 				return n
 			}
 		}
 	}
-	if !p.PhoneNumber.IsEmpty() {
-		return "+" + p.PhoneNumber.User
+	if target.Server == types.DefaultUserServer && target.User != "" {
+		return "+" + target.User
 	}
 	return "Membro"
 }
@@ -290,6 +377,19 @@ func fetchGiphyGIF(apiKey, query string) []byte {
 		return b
 	}
 	return nil
+}
+
+// fetchAcaoGIF busca um GIF por descrição livre (ação inventada pelo usuário
+// ou pela persona). Sem chave de Klipy/Giphy configurada, devolve nil e quem
+// chama avisa que não achou.
+func fetchAcaoGIF(cfg *config.Config, query string) []byte {
+	if cfg == nil {
+		return nil
+	}
+	if b := fetchKlipyGIF(cfg.KlipyAPIKey, query); len(b) > 0 {
+		return b
+	}
+	return fetchGiphyGIF(cfg.GiphyAPIKey, query)
 }
 
 func fetchKlipyGIF(apiKey, query string) []byte {
@@ -447,41 +547,41 @@ func registerResenha(r *Registry) {
 		{Name: "cafunecabeca", Aliases: []string{"headpat"}, Emoji: "💆", Verb: "fez cafuné em", GifFile: "carinho_cabeca.gif", WaifuEP: "pat"},
 		{Name: "matar", Aliases: []string{"kill", "executar", "finalizar", "fuzilar"}, Emoji: "🔪", Verb: "eliminou", WaifuEP: "kill"},
 		{Name: "cutucar", Aliases: []string{"poke"}, Emoji: "👉", Verb: "cutucou", WaifuEP: "poke"},
-		{Name: "piscar", Aliases: []string{"wink"}, Emoji: "😉", Verb: "piscou para", WaifuEP: "wink"},
-		{Name: "corar", Aliases: []string{"blush"}, Emoji: "😳", Verb: "corou por causa de", WaifuEP: "blush"},
-		{Name: "assustar", Aliases: []string{"bully"}, Emoji: "👻", Verb: "assustou", WaifuEP: "bully"},
-		{Name: "dancar", Aliases: []string{"dançar", "dance", "danca"}, Emoji: "💃", Verb: "dançou com", WaifuEP: "dance"},
-		{Name: "rir", Aliases: []string{"risada", "laugh"}, Emoji: "😂", Verb: "deu risada com", WaifuEP: "laugh"},
-		{Name: "chorar", Aliases: []string{"choro", "cry"}, Emoji: "😭", Verb: "chorou no ombro de", WaifuEP: "cry"},
-		{Name: "sorrir", Aliases: []string{"sorriso", "smile"}, Emoji: "😊", Verb: "sorriu para", WaifuEP: "smile"},
-		{Name: "acenar", Aliases: []string{"wave"}, Emoji: "👋", Verb: "acenou para", WaifuEP: "wave"},
-		{Name: "aplaudir", Aliases: []string{"palmas", "clap"}, Emoji: "👏", Verb: "aplaudiu", WaifuEP: "clap"},
+		{Name: "piscar", Aliases: []string{"wink"}, Emoji: "😉", Verb: "piscou para", WaifuEP: "wink", Solo: "piscou pra {alvo}!"},
+		{Name: "corar", Aliases: []string{"blush"}, Emoji: "😳", Verb: "corou por causa de", WaifuEP: "blush", Solo: "corou por causa de {alvo}!"},
+		{Name: "assustar", Aliases: []string{"bully"}, Emoji: "👻", Verb: "assustou", WaifuEP: "bully", Solo: "assustou todo mundo!"},
+		{Name: "dancar", Aliases: []string{"dançar", "dance", "danca"}, Emoji: "💃", Verb: "dançou com", WaifuEP: "dance", Solo: "dançou pra {alvo}!"},
+		{Name: "rir", Aliases: []string{"risada", "laugh"}, Emoji: "😂", Verb: "deu risada com", WaifuEP: "laugh", Solo: "riu muito!"},
+		{Name: "chorar", Aliases: []string{"choro", "cry"}, Emoji: "😭", Verb: "chorou no ombro de", WaifuEP: "cry", Solo: "foi chorar um pouquinho no canto..."},
+		{Name: "sorrir", Aliases: []string{"sorriso", "smile"}, Emoji: "😊", Verb: "sorriu para", WaifuEP: "smile", Solo: "sorriu pra {alvo}!"},
+		{Name: "acenar", Aliases: []string{"wave"}, Emoji: "👋", Verb: "acenou para", WaifuEP: "wave", Solo: "acenou pra {alvo}!"},
+		{Name: "aplaudir", Aliases: []string{"palmas", "clap"}, Emoji: "👏", Verb: "aplaudiu", WaifuEP: "clap", Solo: "aplaudiu {alvo} de pé!"},
 		{Name: "tocaai", Aliases: []string{"highfive", "hi5"}, Emoji: "🙌", Verb: "deu um toca aqui em", WaifuEP: "highfive"},
 		{Name: "segurar", Aliases: []string{"handhold", "maosdadas"}, Emoji: "🤝", Verb: "segurou a mão de", WaifuEP: "handhold"},
 		{Name: "bonk", Aliases: []string{"martelo", "martelada", "paulada"}, Emoji: "🔨", Verb: "deu um bonk em", WaifuEP: "bonk"},
 		{Name: "yeet", Aliases: []string{"arremessar"}, Emoji: "🚀", Verb: "arremessou", WaifuEP: "yeet"},
-		{Name: "feliz", Aliases: []string{"happy", "alegre"}, Emoji: "✨", Verb: "ficou feliz por causa de", WaifuEP: "happy"},
+		{Name: "feliz", Aliases: []string{"happy", "alegre"}, Emoji: "✨", Verb: "ficou feliz por causa de", WaifuEP: "happy", Solo: "ficou toda feliz com {alvo}!"},
 		{Name: "encarar", Aliases: []string{"glare", "stare"}, Emoji: "👀", Verb: "encarou", WaifuEP: "glare"},
 		{Name: "tiro", Aliases: []string{"atirar", "shoot", "bala", "pipoco", "headshot"}, Emoji: "🔫", Verb: "atirou em", WaifuEP: "shoot"},
 		{Name: "mama", Aliases: []string{"mamar"}, Emoji: "🍼", Verb: "mamou", WaifuEP: "lick"},
-		{Name: "dormir", Aliases: []string{"soneca", "sleep"}, Emoji: "😴", Verb: "dormiu no colo de", WaifuEP: "sleep"},
-		{Name: "fumar", Aliases: []string{"smoke"}, Emoji: "🚬", Verb: "fumou com", WaifuEP: "smoke"},
-		{Name: "beber", Aliases: []string{"brindar", "cheers"}, Emoji: "🍻", Verb: "brindou com", WaifuEP: "cheers"},
-		{Name: "comer", Aliases: []string{"nom", "lanche"}, Emoji: "🍕", Verb: "dividiu comida com", WaifuEP: "nom"},
-		{Name: "pensar", Aliases: []string{"think"}, Emoji: "🤔", Verb: "ficou pensando em", WaifuEP: "think"},
-		{Name: "pular", Aliases: []string{"jump"}, Emoji: "🦘", Verb: "pulou em cima de", WaifuEP: "jump"},
-		{Name: "correr", Aliases: []string{"run", "fugir"}, Emoji: "🏃", Verb: "correu de", WaifuEP: "run"},
-		{Name: "gritar", Aliases: []string{"scream"}, Emoji: "🗣️", Verb: "gritou com", WaifuEP: "scream"},
-		{Name: "explodir", Aliases: []string{"boom", "explosao"}, Emoji: "💥", Verb: "explodiu", WaifuEP: "boom"},
-		{Name: "congelar", Aliases: []string{"freeze"}, Emoji: "❄️", Verb: "congelou", WaifuEP: "freeze"},
+		{Name: "dormir", Aliases: []string{"soneca", "sleep"}, Emoji: "😴", Verb: "dormiu no colo de", WaifuEP: "sleep", Solo: "foi dormir! Boa noite, {alvo}!"},
+		{Name: "fumar", Aliases: []string{"smoke"}, Emoji: "🚬", Verb: "fumou com", WaifuEP: "smoke", Solo: "foi comprar cigarro e fumar! Já volto, {alvo}!"},
+		{Name: "beber", Aliases: []string{"brindar", "cheers"}, Emoji: "🍻", Verb: "brindou com", WaifuEP: "cheers", Solo: "foi beber um gelado! Um brinde aí, {alvo}!"},
+		{Name: "comer", Aliases: []string{"nom", "lanche"}, Emoji: "🍕", Verb: "dividiu comida com", WaifuEP: "nom", Solo: "foi comer um lanche! Bateu a fome, {alvo}!"},
+		{Name: "pensar", Aliases: []string{"think"}, Emoji: "🤔", Verb: "ficou pensando em", WaifuEP: "think", Solo: "ficou pensando em {alvo}..."},
+		{Name: "pular", Aliases: []string{"jump"}, Emoji: "🦘", Verb: "pulou em cima de", WaifuEP: "jump", Solo: "pulou de alegria!"},
+		{Name: "correr", Aliases: []string{"run", "fugir"}, Emoji: "🏃", Verb: "correu de", WaifuEP: "run", Solo: "saiu correndo!"},
+		{Name: "gritar", Aliases: []string{"scream"}, Emoji: "🗣️", Verb: "gritou com", WaifuEP: "scream", Solo: "gritou!"},
+		{Name: "explodir", Aliases: []string{"boom", "explosao"}, Emoji: "💥", Verb: "explodiu", WaifuEP: "boom", Solo: "explodiu!"},
+		{Name: "congelar", Aliases: []string{"freeze"}, Emoji: "❄️", Verb: "congelou", WaifuEP: "freeze", Solo: "congelou!"},
 		{Name: "queimar", Aliases: []string{"fogo", "fire"}, Emoji: "🔥", Verb: "tacou fogo em", WaifuEP: "fire"},
-		{Name: "reviver", Aliases: []string{"revive"}, Emoji: "✨", Verb: "reviveu", WaifuEP: "revive"},
+		{Name: "reviver", Aliases: []string{"revive"}, Emoji: "✨", Verb: "reviveu", WaifuEP: "revive", Solo: "reviveu!"},
 		{Name: "banir", Aliases: []string{"ban_fun"}, Emoji: "🔨", Verb: "baniu", WaifuEP: "ban"},
 		{Name: "pisar", Aliases: []string{"pisao"}, Emoji: "🥾", Verb: "pisou em", WaifuEP: "kick"},
 		{Name: "empurrar", Aliases: []string{"push"}, Emoji: "💨", Verb: "empurrou", WaifuEP: "yeet"},
 		{Name: "sufocar", Aliases: []string{"aperto"}, Emoji: "😵", Verb: "sufocou", WaifuEP: "kill"},
 		{Name: "hipnotizar", Aliases: []string{"hipnose"}, Emoji: "🌀", Verb: "hipnotizou", WaifuEP: "stare"},
-		{Name: "abencoar", Aliases: []string{"abençoar", "bencao"}, Emoji: "🙏", Verb: "abençoou", WaifuEP: "happy"},
+		{Name: "abencoar", Aliases: []string{"abençoar", "bencao"}, Emoji: "🙏", Verb: "abençoou", WaifuEP: "happy", Solo: "abençoou {alvo}!"},
 		{Name: "amaldicoar", Aliases: []string{"amaldiçoar", "praga"}, Emoji: "🔮", Verb: "amaldiçoou", WaifuEP: "bully"},
 		{Name: "investigar", Aliases: []string{"stalkear"}, Emoji: "🔍", Verb: "investigou", WaifuEP: "glare"},
 		{Name: "proteger", Aliases: []string{"escudo"}, Emoji: "🛡️", Verb: "protegeu", WaifuEP: "cuddle"},
@@ -493,24 +593,39 @@ func registerResenha(r *Registry) {
 		{Name: "espiar", Aliases: []string{"peek"}, Emoji: "🫣", Verb: "espiou", WaifuEP: "peek"},
 		{Name: "agarrar", Aliases: []string{"grab"}, Emoji: "🫶", Verb: "agarrou", WaifuEP: "hug"},
 		{Name: "soltar", Aliases: []string{"largar"}, Emoji: "🎈", Verb: "soltou", WaifuEP: "yeet"},
-		{Name: "treinar", Aliases: []string{"treino"}, Emoji: "🏋️", Verb: "treinou com", WaifuEP: "highfive"},
-		{Name: "cantar", Aliases: []string{"serenata"}, Emoji: "🎤", Verb: "cantou para", WaifuEP: "happy"},
-		{Name: "cozinhar", Aliases: []string{"jantar"}, Emoji: "🍳", Verb: "cozinhou para", WaifuEP: "nom"},
-		{Name: "desenhar", Aliases: []string{"retrato"}, Emoji: "✏️", Verb: "desenhou", WaifuEP: "smile"},
+		{Name: "treinar", Aliases: []string{"treino"}, Emoji: "🏋️", Verb: "treinou com", WaifuEP: "highfive", Solo: "foi treinar!"},
+		{Name: "cantar", Aliases: []string{"serenata"}, Emoji: "🎤", Verb: "cantou para", WaifuEP: "happy", Solo: "cantou pra {alvo}!"},
+		{Name: "cozinhar", Aliases: []string{"jantar"}, Emoji: "🍳", Verb: "cozinhou para", WaifuEP: "nom", Solo: "foi cozinhar!"},
+		{Name: "desenhar", Aliases: []string{"retrato"}, Emoji: "✏️", Verb: "desenhou", WaifuEP: "smile", Solo: "foi desenhar!"},
 	}
 
 	for _, rx := range reactions {
 		spec := rx
+		desc := fmt.Sprintf("Reação: %s alguém ou sozinha (sem alvo)", spec.Verb)
 		r.Register(&Command{
 			Name: spec.Name, Aliases: spec.Aliases, Category: "resenha",
-			Description: fmt.Sprintf("Reação: %s alguém", spec.Verb),
+			Description: desc,
 			Execute: func(ctx *Context) error {
 				target := resolveTarget(ctx)
-				if target.IsEmpty() {
-					return ctx.Reply(fmt.Sprintf("❗ Marque ou responda alguém.\nEx: *%s%s @pessoa*", ctx.Prefix, spec.Name))
+				if isBotTarget(ctx, target) {
+					// Responder a mensagem da própria Lunar não é alvo: vira ação sozinha.
+					target = types.EmptyJID
 				}
 				ctx.React(spec.Emoji)
-				caption := fmt.Sprintf("%s %s *%s* %s!", spec.Emoji, mentionTag(ctx.Sender), spec.Verb, mentionTag(target))
+				mentions := []string{ctx.Sender.String()}
+				var caption string
+				if target.IsEmpty() {
+					// Ação sozinha ("vai dormir, Lunar" / "me abraça"): ela faz sem
+					// alvo — frase Solo da spec ou o verbo com quem pediu.
+					frase := spec.Solo
+					if frase == "" {
+						frase = spec.Verb + " {alvo}!"
+					}
+					caption = fmt.Sprintf("%s *Lunar* %s", spec.Emoji, strings.ReplaceAll(frase, "{alvo}", mentionTag(ctx.Sender)))
+				} else {
+					caption = fmt.Sprintf("%s %s *%s* %s!", spec.Emoji, mentionTag(ctx.Sender), spec.Verb, mentionTag(target))
+					mentions = append(mentions, target.String())
+				}
 
 				// 1. Tenta API de GIFs (nekos.best / klipy / giphy / waifu.pics)
 				gifBytes := fetchReactionGIF(ctx.Config, spec.WaifuEP)
@@ -521,13 +636,34 @@ func registerResenha(r *Registry) {
 				}
 				if len(gifBytes) > 0 {
 					if mp4, err := runFFmpeg(ctx, gifBytes, "gif", "mp4", []string{"-movflags", "faststart", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"}); err == nil {
-						return ctx.SendVideo(mp4, caption, true, ctx.Sender.String(), target.String())
+						return ctx.SendVideo(mp4, caption, true, mentions...)
 					}
 				}
-				return ctx.Bot.SendText(ctx.From, caption, ctx.Sender.String(), target.String())
+				return ctx.Bot.SendText(ctx.From, caption, mentions...)
 			},
 		})
 	}
+
+	// Ação livre: qualquer descrição vira busca de GIF (Klipy/Giphy).
+	r.Register(&Command{
+		Name: "acao", Aliases: []string{"ação", "act"}, Category: "resenha",
+		Description: "Faz uma ação com GIF buscando pela descrição (.acao backflip)",
+		Execute: func(ctx *Context) error {
+			query := strings.TrimSpace(ctx.Q)
+			if query == "" {
+				return ctx.Reply(fmt.Sprintf("❗ Informe a ação. Ex: *%sacao backflip*", ctx.Prefix))
+			}
+			ctx.React("🎬")
+			gifBytes := fetchAcaoGIF(ctx.Config, query)
+			caption := fmt.Sprintf("🎬 *Lunar* fez: %s!", query)
+			if len(gifBytes) > 0 {
+				if mp4, err := runFFmpeg(ctx, gifBytes, "gif", "mp4", []string{"-movflags", "faststart", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"}); err == nil {
+					return ctx.SendVideo(mp4, caption, true, ctx.Sender.String())
+				}
+			}
+			return ctx.Reply(fmt.Sprintf("😅 Não achei um GIF pra essa ação (%s). Tenta descrever de outro jeito?", query))
+		},
+	})
 
 	meters := []meterSpec{
 		{Name: "gado", Aliases: []string{"gadometro"}, Emoji: "🐂", Label: "gado"},
@@ -556,8 +692,9 @@ func registerResenha(r *Registry) {
 				}
 				pct := randInt(0, 100)
 				bar := strings.Repeat("█", pct/10) + strings.Repeat("░", 10-(pct/10))
+				label := targetLabel(ctx, target)
 				cap := fmt.Sprintf("%s %s é *%d%% %s*!\n[%s]", ms.Emoji, mentionTag(target), pct, ms.Label, bar)
-				img, err := renderMeterCard(ctx.Config.RootDir, "MEDIDOR: "+strings.ToUpper(ms.Label), "@"+target.User, pct, fmt.Sprintf("%s é %d%% %s!", target.User, pct, ms.Label), colPurple, fetchAvatar(ctx, target))
+				img, err := renderMeterCard(ctx.Config.RootDir, "MEDIDOR: "+strings.ToUpper(ms.Label), "@"+label, pct, fmt.Sprintf("%s é %d%% %s!", label, pct, ms.Label), colPurple, fetchAvatar(ctx, target))
 				return sendCard(ctx, img, err, cap, target.String())
 			},
 		})
@@ -597,7 +734,7 @@ func registerResenha(r *Registry) {
 				comment = "Meio torto, mas vai que..."
 			}
 			cap := fmt.Sprintf("%s *SHIP*\n%s + %s = *%d%%*\n%s", heart, mentionTag(p1), mentionTag(p2), pct, comment)
-			img, err := renderVersusCard("MODO CASAL", "COMPATIBILIDADE", "@"+p1.User, "@"+p2.User, fmt.Sprintf("%d%%", pct), comment, fetchAvatar(ctx, p1), fetchAvatar(ctx, p2), colRose)
+			img, err := renderVersusCard("MODO CASAL", "COMPATIBILIDADE", "@"+targetLabel(ctx, p1), "@"+targetLabel(ctx, p2), fmt.Sprintf("%d%%", pct), comment, fetchAvatar(ctx, p1), fetchAvatar(ctx, p2), colRose)
 			return sendCard(ctx, img, err, cap, p1.String(), p2.String())
 		},
 	})
@@ -642,11 +779,11 @@ func registerResenha(r *Registry) {
 			fromAv := fetchAvatar(ctx, ctx.Sender)
 			if !target.IsEmpty() {
 				toAv := fetchAvatar(ctx, target)
-				img, err := renderCantadaCard(chosen, ctx.Sender.User, target.User, fromAv, toAv)
+				img, err := renderCantadaCard(chosen, targetLabel(ctx, ctx.Sender), targetLabel(ctx, target), fromAv, toAv)
 				cap := fmt.Sprintf("💘 %s para %s: *%s*", mentionTag(ctx.Sender), mentionTag(target), chosen)
 				return sendCard(ctx, img, err, cap, ctx.Sender.String(), target.String())
 			}
-			img, err := renderCantadaCard(chosen, ctx.Sender.User, "", fromAv, nil)
+			img, err := renderCantadaCard(chosen, targetLabel(ctx, ctx.Sender), "", fromAv, nil)
 			return sendCard(ctx, img, err, "💘 "+chosen)
 		},
 	})

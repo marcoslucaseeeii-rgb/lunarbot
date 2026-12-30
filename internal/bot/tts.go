@@ -198,6 +198,11 @@ func synthesizeGeminiTTS(rootDir, apiKey, voice, text string) ([]byte, error) {
 	return os.ReadFile(oggPath)
 }
 
+var (
+	edgeTTSTimeout   = 30 * time.Second
+	ttsFFmpegTimeout = 15 * time.Second
+)
+
 func synthesizeEdgeTTS(rootDir, text string) ([]byte, error) {
 	id := fmt.Sprintf("%d", time.Now().UnixNano())
 	mp3Path := filepath.Join(rootDir, "temp", "tts_"+id+".mp3")
@@ -205,7 +210,9 @@ func synthesizeEdgeTTS(rootDir, text string) ([]byte, error) {
 	defer os.Remove(mp3Path)
 	defer os.Remove(oggPath)
 
-	cmd := exec.Command(findEdgeTTS(),
+	ctx, cancel := context.WithTimeout(context.Background(), edgeTTSTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, findEdgeTTS(),
 		"--voice", "pt-BR-FranciscaNeural",
 		"--rate=+4%",
 		"--text", text,
@@ -215,7 +222,9 @@ func synthesizeEdgeTTS(rootDir, text string) ([]byte, error) {
 		return nil, fmt.Errorf("edge-tts: %v (%s)", err, string(out))
 	}
 
-	ff := exec.Command("ffmpeg", "-y", "-i", mp3Path, "-c:a", "libopus", "-b:a", "48k", "-ac", "1", "-ar", "48000", oggPath)
+	ffCtx, ffCancel := context.WithTimeout(context.Background(), ttsFFmpegTimeout)
+	defer ffCancel()
+	ff := exec.CommandContext(ffCtx, "ffmpeg", "-y", "-i", mp3Path, "-c:a", "libopus", "-b:a", "48k", "-ac", "1", "-ar", "48000", oggPath)
 	if out, err := ff.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("ffmpeg opus: %v (%s)", err, string(out))
 	}

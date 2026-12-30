@@ -146,11 +146,13 @@ func (c *Client) isLunarTriggered(evt *events.Message, body string) bool {
 	}
 
 	var botUser, botLID string
-	if c.wa.Store.ID != nil {
-		botUser = c.wa.Store.ID.User
-	}
-	if !c.wa.Store.LID.IsEmpty() {
-		botLID = c.wa.Store.LID.User
+	if c.wa != nil && c.wa.Store != nil {
+		if c.wa.Store.ID != nil {
+			botUser = c.wa.Store.ID.User
+		}
+		if !c.wa.Store.LID.IsEmpty() {
+			botLID = c.wa.Store.LID.User
+		}
 	}
 
 	ci := getMsgContextInfo(evt.Message)
@@ -284,10 +286,69 @@ func aiMassMentionCommand(cmdName string) bool {
 	}
 }
 
+// explicitGroupOpenCloseRequest só autoriza abrir/fechar o grupo diante de
+// uma ORDEM clara na mensagem atual ("fecha o grupo", "pode fechar o
+// grupo", "quero que você feche o grupo"). Pergunta sobre o comando ("qual
+// é o comando pra fechar o grupo?", "me fala o comando de fechar") é só
+// pergunta: executar nela fechava o grupo quando o usuário queria apenas
+// saber qual comando usar.
+func explicitGroupOpenCloseRequest(body string, closeGroup bool) bool {
+	if strings.Contains(body, "?") {
+		return false
+	}
+	cleaned := normalizedLunarActionText(body)
+	if cleaned == "" {
+		return false
+	}
+	fields := strings.Fields(cleaned)
+	verbs := map[string]struct{}{"abre": {}, "abrir": {}, "abra": {}}
+	if closeGroup {
+		verbs = map[string]struct{}{"fecha": {}, "fechar": {}, "feche": {}}
+	}
+	verbIdx := -1
+	for i, f := range fields {
+		if _, ok := verbs[f]; ok {
+			verbIdx = i
+			break
+		}
+	}
+	if verbIdx < 0 {
+		return false
+	}
+	foundGroup := false
+	for i := verbIdx + 1; i < len(fields) && i <= verbIdx+3; i++ {
+		if fields[i] == "grupo" {
+			foundGroup = true
+			break
+		}
+	}
+	if !foundGroup {
+		return false
+	}
+	// Antes do verbo só pode vir vocabulário de pedido direto. Qualquer
+	// palavra de pergunta/dúvida (qual, como, comando, fala, significa...)
+	// reprova — e também reprova a negação ("não fecha o grupo").
+	allowedPrefix := map[string]struct{}{
+		"agora": {}, "ai": {}, "bora": {}, "e": {}, "favor": {}, "me": {},
+		"pfv": {}, "pode": {}, "por": {}, "preciso": {}, "que": {}, "quero": {},
+		"so": {}, "vai": {}, "vc": {}, "voce": {},
+	}
+	for _, tok := range fields[:verbIdx] {
+		if _, ok := allowedPrefix[tok]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func aiCommandAllowedByCurrentMessage(cmdName, body string) bool {
 	switch strings.ToLower(strings.TrimSpace(cmdName)) {
 	case "limparcontexto":
 		return explicitLunarContextResetRequest(body)
+	case "fechar":
+		return explicitGroupOpenCloseRequest(body, true)
+	case "abrir":
+		return explicitGroupOpenCloseRequest(body, false)
 	default:
 		if aiMassMentionCommand(cmdName) {
 			return explicitMassMentionRequest(body)
@@ -303,7 +364,75 @@ func aiCommandRejectionReply(cmdName string) string {
 	if strings.EqualFold(strings.TrimSpace(cmdName), "limparcontexto") {
 		return "não limpei o contexto: só apago o histórico e as lembranças compartilhadas deste grupo quando um admin pede isso claramente"
 	}
+	if strings.EqualFold(strings.TrimSpace(cmdName), "fechar") {
+		return "não fechei o grupo: você só perguntou sobre o comando. Se quiser fechar de verdade, peça 'fecha o grupo'"
+	}
+	if strings.EqualFold(strings.TrimSpace(cmdName), "abrir") {
+		return "não abri o grupo: você só perguntou sobre o comando. Se quiser abrir de verdade, peça 'abre o grupo'"
+	}
 	return "não executei essa ação porque não entendi um pedido explícito"
+}
+
+// personaDownloadNeedsURL lista os comandos de download que só fazem
+// sentido com um link. Sem URL nos argumentos da tag, executá-los só produz
+// uma mensagem de erro perdida no chat (ex.: pedir pra dançar e a IA soltar
+// [CMD:tiktok ...] sem link). Pinterest e play ficam de fora porque também
+// aceitam termo de busca.
+func personaDownloadNeedsURL(cmdName string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmdName)) {
+	case "tiktok", "instagram", "facebook", "x", "kwai", "baixar", "spotify", "soundcloud", "pussybox":
+		return true
+	}
+	return false
+}
+
+func personaArgsHaveURL(q string) bool {
+	lq := strings.ToLower(q)
+	return strings.Contains(lq, "http://") || strings.Contains(lq, "https://") || strings.Contains(lq, "www.")
+}
+
+// isPersonaActionCategory marca a família visual (reações/ações da resenha):
+// é a única em que a IA soltava tag sem pedido na mensagem ("eu sou seu pai"
+// virando dança). Download/admin já têm guarda própria.
+func isPersonaActionCategory(category string) bool {
+	return category == "resenha"
+}
+
+// personaActionRequested confere se a mensagem atual realmente pede a ação:
+// verbo genérico de pedido, nome/alias do comando (ou radical dele, ex.:
+// "beija"~"beij", "abraça"~"abrac"), dança ou ação solo reconhecida.
+func personaActionRequested(cmdName string, aliases []string, body string) bool {
+	lower := strings.ToLower(body)
+	if cmdName == "dancar" && asksForDance(lower) {
+		return true
+	}
+	if soloActionCommand(lower) == cmdName {
+		return true
+	}
+	norm := normalizedLunarActionText(body)
+	if norm == "" {
+		return false
+	}
+	for _, v := range []string{"faz ", "imita", "finge", "brinca", "pega", "manda", "solta", "mostra", "da um ", "da uma "} {
+		if strings.Contains(norm, v) {
+			return true
+		}
+	}
+	candidates := append([]string{cmdName}, aliases...)
+	for _, cand := range candidates {
+		n := normalizedLunarActionText(cand)
+		if n == "" {
+			continue
+		}
+		if strings.Contains(norm, n) {
+			return true
+		}
+		runes := []rune(n)
+		if len(runes) >= 4 && strings.Contains(norm, string(runes[:len(runes)-1])) {
+			return true
+		}
+	}
+	return false
 }
 
 func aiLunarContextResetAllowed(isGroup, isAdmin, isDono bool) bool {
@@ -334,6 +463,154 @@ func closeDanglingLunarReply(reply string) string {
 }
 
 // parseNaturalCommand extracts a bot command from natural language when Lunar is addressed without a prefix.
+// rankWordFields separa palavras originais (com acento, para o tema do
+// ranking) das dobradas (sem acento/lunar, para casar os gatilhos).
+func rankWordFields(s string) (orig, folded []string) {
+	orig = strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) })
+	folded = make([]string, len(orig))
+	for i, w := range orig {
+		folded[i] = normalizedLunarActionText(w)
+	}
+	return orig, folded
+}
+
+func rankLeadFiller(f string) bool {
+	switch f {
+	case "de", "do", "da", "dos", "das", "o", "a", "os", "as", "e", "um", "uma", "uns", "umas", "quem", "mais":
+		return true
+	}
+	return false
+}
+
+func rankTrailFiller(f string) bool {
+	switch f {
+	case "grupo", "galera", "do", "da", "dos", "das", "dele", "dela", "inteiro", "todo", "toda", "lunar", "bot", "lunarbot":
+		return true
+	}
+	return f == ""
+}
+
+// cleanRankThemeText limpa o tema de um ranking: tira preposições da frente
+// e vocativos ("lunar", "bot") e "do grupo" do fim. Era o "gay lunar" que
+// virava título GAY LUNAR (e furava o filtro de participantes do rank gay).
+func cleanRankThemeText(s string) string {
+	orig, folded := rankWordFields(s)
+	start := 0
+	for start < len(folded) && rankLeadFiller(folded[start]) {
+		start++
+	}
+	end := len(folded)
+	for end > start && rankTrailFiller(folded[end-1]) {
+		end--
+	}
+	if start >= end {
+		return ""
+	}
+	return strings.Join(orig[start:end], " ")
+}
+
+// groupRankTheme reconhece pedido de ranking/tabela do grupo em linguagem
+// natural ("faz uma tabela de quem é o mais gay do grupo", "rank gay",
+// "quem é o mais corno do grupo?") e extrai o tema. Sem isso, "tabela"
+// caía na IA, que rodava o medidor individual na pessoa errada.
+func groupRankTheme(body string) (string, bool) {
+	orig, folded := rankWordFields(body)
+	if len(orig) == 0 {
+		return "", false
+	}
+	find := func(w string) int {
+		for i, f := range folded {
+			if f == w {
+				return i
+			}
+		}
+		return -1
+	}
+	trig := -1
+	for i, f := range folded {
+		if f == "tabela" || f == "ranking" || f == "rank" {
+			trig = i
+			break
+		}
+	}
+	maisIdx := find("mais")
+	quemMaisGrupo := find("quem") >= 0 && maisIdx >= 0 && find("grupo") >= 0
+	if trig < 0 && !quemMaisGrupo {
+		return "", false
+	}
+	// Negação antes do gatilho ("não faz tabela") não é pedido.
+	limit := trig
+	if maisIdx >= 0 && (limit < 0 || maisIdx < limit) {
+		limit = maisIdx
+	}
+	for i := 0; i <= limit && i < len(folded); i++ {
+		if folded[i] == "nao" || folded[i] == "nunca" {
+			return "", false
+		}
+	}
+	// Precisa parecer pedido, não comentário sobre tabela ("essa tabela é bonita"):
+	// gatilho no começo da frase, artigo definido logo antes ("a tabela dos
+	// mais lindos"), verbo de pedido no início (tratado abaixo) ou vocativo.
+	requestLike := quemMaisGrupo || trig == 0 || (trig == 1 && (folded[0] == "a" || folded[0] == "o"))
+	if !requestLike {
+		switch folded[0] {
+		case "faz", "faca", "fazer", "monta", "cria", "mostra", "manda", "envia", "roda", "gera", "gerar":
+			requestLike = true
+		}
+	}
+	if !requestLike {
+		for i, w := range orig {
+			if folded[i] == "" && lunarMentionRE.MatchString(w) {
+				requestLike = true
+				break
+			}
+		}
+	}
+	if !requestLike {
+		return "", false
+	}
+	collect := func(start, max int) string {
+		var words []string
+		for i := start; i < len(orig) && len(words) < max; i++ {
+			f := folded[i]
+			if len(words) > 0 && (f == "do" || f == "da" || f == "dos" || f == "das" || f == "grupo" || f == "galera") {
+				break
+			}
+			words = append(words, orig[i])
+		}
+		return cleanRankThemeText(strings.Join(words, " "))
+	}
+	if quemMaisGrupo {
+		if theme := collect(maisIdx+1, 3); theme != "" {
+			return theme, true
+		}
+	}
+	if trig >= 0 {
+		start := trig + 1
+		for start < len(folded) && rankLeadFiller(folded[start]) {
+			start++
+		}
+		if theme := collect(start, 4); theme != "" {
+			return theme, true
+		}
+	}
+	return "", false
+}
+
+// groupRankCommandForTheme mapeia o tema para o comando de ranking certo:
+// tema de uma palavra que bate com um rank conhecido ("gay" -> rankgay,
+// com emoji e filtro próprios) usa esse comando; o resto vai pro rankde.
+func (c *Client) groupRankCommandForTheme(theme string) (string, string) {
+	theme = strings.TrimSpace(theme)
+	word := strings.ReplaceAll(normalizedLunarActionText(theme), " ", "")
+	if c != nil && c.registry != nil && word != "" {
+		if cmd := c.registry.Get("rank" + word); cmd != nil {
+			return cmd.Name, ""
+		}
+	}
+	return "rankde", theme
+}
+
 func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string, q string, ok bool) {
 	mentionsLunar := lunarMentionRE.MatchString(body)
 	cleaned := lunarMentionRE.ReplaceAllString(body, " ")
@@ -403,7 +680,14 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	// answered as conversation, never mistaken for a command (e.g. "Dono kkkk ...").
 	if mentionsLunar && len(rawFields) > 0 {
 		first := strings.ToLower(strings.Trim(rawFields[0], ",:;.!?"))
-		if c.registry != nil && c.registry.Get(first) != nil && first != "." {
+		// O comando precisa vir DEPOIS da menção: em "ajuda nós ai lunar" o
+		// "ajuda" inicial é verbo da frase — tratá-lo como .menu gerava
+		// "Categoria ou comando nós ai não encontrado" no meio da conversa.
+		// "ajuda nós" logo após a menção também é frase, não o comando de ajuda.
+		loc := lunarMentionRE.FindStringIndex(body)
+		afterMention := loc != nil && loc[0] < strings.Index(strings.ToLower(body), strings.ToLower(rawFields[0]))
+		helpVerb := (first == "ajuda" || first == "ajudar" || first == "ajude" || first == "socorro") && len(rawFields) > 1
+		if afterMention && !helpVerb && c.registry != nil && c.registry.Get(first) != nil && first != "." {
 			// Avoid hijacking casual chat like "lunar oi" or "lunar tudo bem"
 			if first != "oi" && first != "ola" && first != "olá" {
 				canonical := c.registry.Get(first).Name
@@ -429,7 +713,18 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	// Loose keyword intents (menu, beijo, revela...) only count in a short
 	// message that is not a question; in longer talk the word is just a word.
 	isShortAsk := !isExplain && !strings.Contains(lower, "?") && len(strings.Fields(lower)) <= 6
+	gifTerm, wantsGIF := gifRequestTerm(lower)
+	acaoDesc, wantsAcao := genericActionRequest(lower)
+	rankTheme, wantsRank := groupRankTheme(body)
+	rankCmdName, rankCmdQ := "", ""
+	if wantsRank {
+		rankCmdName, rankCmdQ = c.groupRankCommandForTheme(rankTheme)
+	}
 	switch {
+	case wantsRank && !isExplain:
+		// "tabela/ranking de quem é o mais X do grupo" é ranking do grupo,
+		// nunca o medidor individual (que mirava a mensagem citada).
+		return rankCmdName, strings.Fields(rankCmdQ), rankCmdQ, true
 	case wantsMakeSticker && strings.Contains(lower, "figurinha") && (strings.Contains(lower, "audio") || strings.Contains(lower, "áudio")):
 		return "figaudio", rawFields, rawAfterLunar, true
 	case wantsMakeSticker && strings.Contains(lower, "figurinha") && (strings.Contains(lower, "circulo") || strings.Contains(lower, "círculo") || strings.Contains(lower, "redonda")):
@@ -446,9 +741,9 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		return "listdono", nil, "", true
 	case isShortAsk && strings.Contains(lower, "revela") || strings.Contains(lower, "visualização única") || strings.Contains(lower, "visualizacao unica"):
 		return "revela", nil, "", true
-	case strings.Contains(lower, "abre o grupo") || strings.Contains(lower, "abrir grupo") || strings.Contains(lower, "abrir o grupo"):
+	case explicitGroupOpenCloseRequest(body, false):
 		return "abrir", nil, "", true
-	case strings.Contains(lower, "fecha o grupo") || strings.Contains(lower, "fechar grupo") || strings.Contains(lower, "fechar o grupo"):
+	case explicitGroupOpenCloseRequest(body, true):
 		return "fechar", nil, "", true
 	case strings.HasPrefix(lower, "bane ") || strings.HasPrefix(lower, "ban ") || strings.HasPrefix(lower, "expulsa "):
 		return "ban", rawFields[1:], strings.Join(rawFields[1:], " "), true
@@ -484,14 +779,22 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		if query != "" {
 			return "play", strings.Fields(query), query, true
 		}
-	case isShortAsk && (strings.Contains(lower, "abraça") || strings.Contains(lower, "abrace") || strings.Contains(lower, "abraca") || strings.Contains(lower, "abraço")):
+	case isShortAsk && actionDirectedAtLunar(lower, mentionsLunar) && (strings.Contains(lower, "abraça") || strings.Contains(lower, "abrace") || strings.Contains(lower, "abraca") || strings.Contains(lower, "abraço")):
 		return "abraco", rawFields, rawAfterLunar, true
-	case isShortAsk && (strings.Contains(lower, "beija") || strings.Contains(lower, "beije") || strings.Contains(lower, "beijo")):
+	case isShortAsk && actionDirectedAtLunar(lower, mentionsLunar) && (strings.Contains(lower, "beija") || strings.Contains(lower, "beije") || strings.Contains(lower, "beijo")):
 		return "beijo", rawFields, rawAfterLunar, true
 	case strings.Contains(lower, "dá um tapa") || strings.Contains(lower, "da um tapa"):
 		return "tapa", rawFields, rawAfterLunar, true
 	case strings.Contains(lower, "dá um soco") || strings.Contains(lower, "da um soco"):
 		return "soco", rawFields, rawAfterLunar, true
+	case isShortAsk && asksForDance(lower) && actionDirectedAtLunar(lower, mentionsLunar):
+		return "dancar", rawFields, rawAfterLunar, true
+	case isShortAsk && soloActionCommand(lower) != "" && actionDirectedAtLunar(lower, mentionsLunar):
+		return soloActionCommand(lower), rawFields, rawAfterLunar, true
+	case isShortAsk && wantsGIF:
+		return "gif", strings.Fields(gifTerm), gifTerm, true
+	case isShortAsk && wantsAcao:
+		return "acao", strings.Fields(acaoDesc), acaoDesc, true
 	case isShortAsk && (strings.Contains(lower, "shippa") || strings.Contains(lower, "shipa")):
 		return "ship", rawFields, rawAfterLunar, true
 	case strings.HasPrefix(lower, "repete "):
@@ -502,6 +805,142 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	}
 
 	return "", nil, "", false
+}
+
+func isNegator(f string) bool {
+	switch f {
+	case "nem", "não", "nao", "nunca", "jamais":
+		return true
+	}
+	return false
+}
+
+// asksForDance reconhece pedido de dança ("dança aí", "remexe", "dancinha")
+// por palavra inteira, para não confundir com "mudança" e afins. Verbo
+// negado ("tu nem dança") é zoação sobre ela, não pedido.
+func asksForDance(lower string) bool {
+	fields := strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r)
+	})
+	for i, f := range fields {
+		if i > 0 && isNegator(fields[i-1]) {
+			continue
+		}
+		switch f {
+		case "dança", "dançar", "dancinha", "danca", "dancar", "remexe", "remexer", "requebra", "requebrar", "bailar", "baila":
+			return true
+		}
+	}
+	return false
+}
+
+// actionDirectedAtLunar separa pedido ("dorme aí", "lunar canta", "me
+// abraça") de afirmação sobre ela ("tu nem dorme tu é IA"): sem menção ao
+// nome, o verbo de ação precisa abrir a frase (imperativo) ou vir logo
+// depois do "me".
+func actionDirectedAtLunar(lower string, mentionsLunar bool) bool {
+	if mentionsLunar {
+		return true
+	}
+	fields := strings.FieldsFunc(lower, func(r rune) bool { return !unicode.IsLetter(r) })
+	if len(fields) == 0 {
+		return false
+	}
+	isVerb := func(f string) bool {
+		switch f {
+		case "dança", "dançar", "dancinha", "danca", "remexe", "requebra", "requebrar",
+			"abraça", "abrace", "abraca", "beija", "beije",
+			"dorme", "durma", "fuma", "come", "bebe", "canta", "treina", "cozinha",
+			"desenha", "pula", "corre", "grita", "pensa", "ri", "sorri", "chora",
+			"acena", "aplaude", "pisca", "vai":
+			return true
+		}
+		return false
+	}
+	if isVerb(fields[0]) {
+		return true
+	}
+	return fields[0] == "me" && len(fields) > 1 && isVerb(fields[1])
+}
+
+// soloActionCommand mapeia pedido curto de ação sozinha ("vai dormir",
+// "vai comprar cigarro", "canta pra mim", "ri aí") para o nome da reação.
+// Só dispara com imperativo, "vai + infinitivo" ou palavra-gatilho forte
+// (cigarro), para não agir quando a pessoa fala dela mesma ("quero comer").
+func soloActionCommand(lower string) string {
+	fields := strings.FieldsFunc(lower, func(r rune) bool { return !unicode.IsLetter(r) })
+	seen := map[string]bool{}
+	for _, f := range fields {
+		seen[f] = true
+	}
+	if seen["cigarro"] || seen["cigarros"] || seen["fumando"] {
+		return "fumar"
+	}
+	imperatives := map[string]string{
+		"dorme": "dormir", "durma": "dormir", "fuma": "fumar",
+		"come": "comer", "bebe": "beber", "canta": "cantar", "treina": "treinar",
+		"cozinha": "cozinhar", "desenha": "desenhar", "pula": "pular", "corre": "correr",
+		"grita": "gritar", "pensa": "pensar", "ri": "rir", "sorri": "sorrir",
+		"chora": "chorar", "acena": "acenar", "aplaude": "aplaudir", "pisca": "piscar",
+	}
+	for i, f := range fields {
+		if i > 0 && isNegator(fields[i-1]) {
+			continue
+		}
+		if cmd, ok := imperatives[f]; ok {
+			return cmd
+		}
+	}
+	if seen["vai"] {
+		infinitives := map[string]string{
+			"dormir": "dormir", "descansar": "dormir", "deitar": "dormir",
+			"fumar": "fumar", "comer": "comer", "beber": "beber", "cantar": "cantar",
+			"treinar": "treinar", "cozinhar": "cozinhar", "desenhar": "desenhar",
+			"pular": "pular", "correr": "correr", "gritar": "gritar", "pensar": "pensar",
+			"sorrir": "sorrir", "chorar": "chorar", "acenar": "acenar", "aplaudir": "aplaudir",
+			"piscar": "piscar", "rir": "rir",
+		}
+		for w, cmd := range infinitives {
+			if seen[w] {
+				return cmd
+			}
+		}
+	}
+	return ""
+}
+
+// genericActionRequest reconhece pedido de ação inventada ("faz um backflip",
+// "imita um gato", "finge que é uma galinha") e devolve a descrição para o
+// comando acao buscar o GIF. "faz um favor" não conta.
+func genericActionRequest(lower string) (string, bool) {
+	for _, pfx := range []string{"faz um ", "faz uma ", "imita ", "imitar ", "finge que ", "fingindo que ", "brinca de ", "brinque de "} {
+		idx := strings.Index(lower, pfx)
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimRight(strings.TrimSpace(lower[idx+len(pfx):]), ".!?")
+		if rest == "" || rest == "favor" || strings.HasPrefix(rest, "favor ") || rest == "isso" || strings.HasPrefix(rest, "isso ") {
+			return "", false
+		}
+		return rest, true
+	}
+	return "", false
+}
+
+// gifRequestTerm reconhece "manda um gif de X" / "gif de X" e devolve o termo.
+func gifRequestTerm(lower string) (string, bool) {
+	for _, pfx := range []string{"um gif de ", "uma gif de ", "gif de ", "gifs de "} {
+		idx := strings.Index(lower, pfx)
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimRight(strings.TrimSpace(lower[idx+len(pfx):]), ".!?")
+		if len([]rune(rest)) >= 2 {
+			return rest, true
+		}
+		return "", false
+	}
+	return "", false
 }
 
 func (c *Client) extractMediaForVision(evt *events.Message) ([]byte, string) {
@@ -610,6 +1049,13 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 	if senderJID == "" {
 		senderJID = evt.Info.Sender.String()
 	}
+	participants := c.cachedGroupParticipants(evt.Info.Chat)
+	senderName = cleanDisplayName(senderName)
+	if senderName == "" {
+		if parsed, err := types.ParseJID(senderJID); err == nil {
+			senderName = c.displayNameForJID(parsed, participants)
+		}
+	}
 	if senderName == "" {
 		senderName = "amigo"
 	}
@@ -625,22 +1071,29 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 		if len(imgData) > 0 {
 			body = "(enviou uma figurinha ou imagem, reaja ao que você vê nela)"
 		} else if len(audioData) > 0 {
-			body = "(usuário enviou um áudio/mensagem de voz — ouça o áudio e responda diretamente ao que foi dito; se pediu alguma ação/comando, inclua [CMD:...])"
+			desc := attachmentDescription(evt.Message)
+			if desc == "" {
+				desc = "áudio"
+			}
+			body = fmt.Sprintf("(%s enviou %s — ouça e responda ao conteúdo; se for arquivo de música, comente a música sem dizer que a voz/o canto é do %s, a menos que seja mensagem de voz dele; se pediu alguma ação/comando, inclua [CMD:...])", senderName, desc, senderName)
 		} else {
 			return "", nil, ""
 		}
 	}
 	rawBody := body
-	// Quoted context is prompt-only. Storing it as the user's own words made
-	// Lunar repeat her old lines ("Nunca assistiu show da lunar?") verbatim.
-	// Hide WhatsApp's numeric mention IDs from the model; they are transport
-	// identifiers, not names or authorization to mention anyone else.
-	bodyForHistory := redactWhatsAppMentionIDs(body)
-	if quoted := extractQuotedBody(evt); quoted != "" {
-		fromBot := c.quotedFromBot(getMsgContextInfo(evt.Message))
-		body = composePromptBody(rawBody, quoted, fromBot)
+	// O trecho citado vai rotulado com o autor ("respondendo à mensagem de
+	// Kaique: ..."): sem o nome, ela atribuía a fala citada a quem respondeu
+	// — ou a ela mesma. Menções @número viram @Nome quando dá pra resolver;
+	// o que não resolve continua fora do prompt como "contato mencionado".
+	ci := getMsgContextInfo(evt.Message)
+	bodyForHistory := c.resolveMentionsForPrompt(body, participants, ci)
+	if quoted := extractQuotedContext(evt); quoted != "" {
+		fromBot := c.quotedFromBot(ci)
+		author := c.quotedAuthorName(ci, participants)
+		body = composePromptBodyForQuoted(rawBody, quoted, author, fromBot)
+		bodyForHistory = c.resolveMentionsForPrompt(body, participants, ci)
 	}
-	body = redactWhatsAppMentionIDs(body)
+	body = c.resolveMentionsForPrompt(body, participants, ci)
 
 	wantsAudio := audioRequestRE.MatchString(body) || (len(audioData) > 0 && c.cfg.ElevenLabsAPIKey != "")
 	if wantsAudio {
@@ -739,12 +1192,22 @@ func (c *Client) replyAsLunar(evt *events.Message, senderName, body string, isDo
 		} else {
 			// Always dispatch the canonical registry name, even if the model
 			// selected a valid alias by mistake.
-			aiCmd = c.registry.Get(aiCmd).Name
+			cmdObj := c.registry.Get(aiCmd)
+			aiCmd = cmdObj.Name
 			if !aiCommandAllowedByCurrentMessage(aiCmd, rawBody) {
 				logger.Yellow("[Lunar CMD] %s descartado: falta pedido explícito na mensagem atual", aiCmd)
 				rejectedCommand := aiCmd
 				aiCmd, aiArgs, aiQ = "", nil, ""
 				reply = aiCommandRejectionReply(rejectedCommand)
+			} else if personaDownloadNeedsURL(aiCmd) && !personaArgsHaveURL(aiQ) {
+				logger.Yellow("[Lunar CMD] %s descartado: download sem URL nos argumentos", aiCmd)
+				aiCmd, aiArgs, aiQ = "", nil, ""
+				reply = "me manda o link que eu baixo pra você"
+			} else if isPersonaActionCategory(cmdObj.Category) && !personaActionRequested(aiCmd, cmdObj.Aliases, rawBody) {
+				// Ação sem pedido na mensagem atual (ex.: "eu sou seu pai" virando
+				// dança): descarta a tag e mantém só a conversa, sem GIF perdido.
+				logger.Yellow("[Lunar CMD] %s descartado: mensagem atual não pede essa ação", aiCmd)
+				aiCmd, aiArgs, aiQ = "", nil, ""
 			} else if aiCmd == "limparcontexto" {
 				if !aiLunarContextResetAllowed(isGroup, isAdmin, isDono) {
 					logger.Yellow("[Lunar CMD] limparcontexto descartado: exige admin em grupo")
@@ -852,15 +1315,9 @@ func extractQuotedBody(evt *events.Message) string {
 	return strings.TrimSpace(extractBody(ci.QuotedMessage))
 }
 
-// quotedFromBot reports whether the quoted message was written by Lunar
-// herself. When it was, the quoted text must not be fed back as if the user
-// had said it — that made her repeat her own old lines verbatim.
-func (c *Client) quotedFromBot(ci *waE2E.ContextInfo) bool {
-	if ci == nil || ci.Participant == nil || c.wa == nil || c.wa.Store == nil {
-		return false
-	}
-	j, err := types.ParseJID(*ci.Participant)
-	if err != nil {
+// matchesBotJID confere se o JID é a própria Lunar (conta ou LID dela).
+func (c *Client) matchesBotJID(j types.JID) bool {
+	if c == nil || c.wa == nil || c.wa.Store == nil || j.IsEmpty() {
 		return false
 	}
 	u := j.ToNonAD().User
@@ -870,12 +1327,213 @@ func (c *Client) quotedFromBot(ci *waE2E.ContextInfo) bool {
 	if !c.wa.Store.LID.IsEmpty() && c.wa.Store.LID.User == u {
 		return true
 	}
+	if c.wa.Store.ID != nil {
+		pn := c.ResolvePN(j)
+		return pn.User != "" && pn.User == c.wa.Store.ID.User
+	}
 	return false
 }
 
-// composePromptBody attaches quoted context for the current reply only. The
-// quoted text is never meant to be stored as the user's own utterance.
-func composePromptBody(rawBody, quoted string, fromBot bool) string {
+// cachedGroupParticipants devolve os participantes do cache do handler (sem
+// rede): é a fonte dos DisplayName para rotular falas e citações no grupo.
+func (c *Client) cachedGroupParticipants(chat types.JID) []types.GroupParticipant {
+	if c == nil || chat.IsEmpty() {
+		return nil
+	}
+	c.groupMu.RLock()
+	defer c.groupMu.RUnlock()
+	entry, ok := c.groupCache[chat]
+	if !ok || entry.info == nil {
+		return nil
+	}
+	return entry.info.Participants
+}
+
+// cleanDisplayName normaliza um nome para rótulo de prompt: colapsa espaços
+// e rejeita número puro (PushName vazio em grupo LID vinha como ID de
+// transporte, igual para todo mundo — daí o "amigo" genérico).
+func cleanDisplayName(name string) string {
+	name = strings.TrimSpace(name)
+	name = strings.TrimPrefix(name, "@")
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		return ""
+	}
+	allDigits := true
+	for _, r := range name {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return ""
+	}
+	return name
+}
+
+func participantForJID(jid types.JID, participants []types.GroupParticipant) *types.GroupParticipant {
+	if jid.IsEmpty() {
+		return nil
+	}
+	target := jid.ToNonAD()
+	for i := range participants {
+		p := &participants[i]
+		for _, cand := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+			if !cand.IsEmpty() && cand.ToNonAD() == target {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+// displayNameForJID resolve o nome legível de um JID: participante do grupo
+// (DisplayName), contato da sessão (nome completo/push name) ou "". É o que
+// separa as pessoas no prompt quando o PushName da mensagem não vem.
+func (c *Client) displayNameForJID(jid types.JID, participants []types.GroupParticipant) string {
+	if jid.IsEmpty() {
+		return ""
+	}
+	if c.matchesBotJID(jid) {
+		return "Lunar"
+	}
+	if p := participantForJID(jid, participants); p != nil {
+		if n := cleanDisplayName(p.DisplayName); n != "" {
+			return n
+		}
+	}
+	if c != nil && c.wa != nil && c.wa.Store != nil && c.wa.Store.Contacts != nil {
+		candidates := []types.JID{jid.ToNonAD()}
+		if pn := c.ResolvePN(jid); !pn.IsEmpty() && pn != candidates[0] {
+			candidates = append(candidates, pn)
+		}
+		for _, cand := range candidates {
+			if p := participantForJID(cand, participants); p != nil {
+				if n := cleanDisplayName(p.DisplayName); n != "" {
+					return n
+				}
+			}
+			ci, err := c.wa.Store.Contacts.GetContact(context.Background(), cand)
+			if err == nil {
+				for _, n := range []string{ci.FullName, ci.PushName, ci.FirstName} {
+					if clean := cleanDisplayName(n); clean != "" {
+						return clean
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// quotedAuthorName resolve quem escreveu a mensagem citada. Sem isso a IA
+// não sabia se o trecho era do falante atual, dela ou de um terceiro.
+func (c *Client) quotedAuthorName(ci *waE2E.ContextInfo, participants []types.GroupParticipant) string {
+	if ci == nil || ci.Participant == nil {
+		return ""
+	}
+	j, err := types.ParseJID(*ci.Participant)
+	if err != nil {
+		return ""
+	}
+	if c.matchesBotJID(j) {
+		return "Lunar"
+	}
+	return c.displayNameForJID(j, participants)
+}
+
+// quotedFromBot reports whether the quoted message was written by Lunar
+// herself. When it was, the quoted text must not be fed back as if the user
+// had said it — that made her repeat her own old lines verbatim.
+func (c *Client) quotedFromBot(ci *waE2E.ContextInfo) bool {
+	if ci == nil || ci.Participant == nil {
+		return false
+	}
+	j, err := types.ParseJID(*ci.Participant)
+	if err != nil {
+		return false
+	}
+	return c.matchesBotJID(j)
+}
+
+func formatMediaDuration(seconds uint32) string {
+	if seconds == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
+}
+
+// attachmentDescription descreve um anexo citado/atual sem baixar nada:
+// distingue mensagem de voz de arquivo de música (a voz do arquivo NÃO é
+// necessariamente de quem enviou — era esse o erro do "que voz bonita").
+func attachmentDescription(m *waE2E.Message) string {
+	u := unwrapMsg(m)
+	if u == nil {
+		return ""
+	}
+	switch {
+	case u.AudioMessage != nil:
+		a := u.AudioMessage
+		dur := formatMediaDuration(a.GetSeconds())
+		if a.GetPTT() {
+			if dur != "" {
+				return "mensagem de voz de " + dur
+			}
+			return "mensagem de voz"
+		}
+		desc := "arquivo de áudio/música"
+		if dur != "" {
+			desc += " de " + dur
+		}
+		return desc
+	case u.ImageMessage != nil:
+		return "imagem"
+	case u.VideoMessage != nil:
+		desc := "vídeo"
+		if dur := formatMediaDuration(u.VideoMessage.GetSeconds()); dur != "" {
+			desc += " de " + dur
+		}
+		return desc
+	case u.StickerMessage != nil:
+		return "figurinha"
+	case u.DocumentMessage != nil:
+		desc := "documento"
+		if fn := strings.TrimSpace(u.DocumentMessage.GetFileName()); fn != "" {
+			r := []rune(fn)
+			if len(r) > 80 {
+				fn = string(r[:80]) + "..."
+			}
+			desc += " (" + fn + ")"
+		}
+		return desc
+	}
+	return ""
+}
+
+// extractQuotedContext devolve o conteúdo citável de uma mensagem citada:
+// o texto quando há, ou a descrição do anexo (áudio/imagem/vídeo...) quando
+// não há legenda. Antes, citar um áudio gerava vazio e a IA tratava o anexo
+// como parte da fala atual.
+func extractQuotedContext(evt *events.Message) string {
+	if evt == nil || evt.Message == nil {
+		return ""
+	}
+	ci := getMsgContextInfo(evt.Message)
+	if ci == nil || ci.QuotedMessage == nil {
+		return ""
+	}
+	if txt := strings.TrimSpace(extractBody(ci.QuotedMessage)); txt != "" {
+		return txt
+	}
+	return attachmentDescription(ci.QuotedMessage)
+}
+
+// composePromptBodyForQuoted rotula o trecho citado com o autor. O rótulo
+// explícito (inclusive no histórico, com o nome entre colchetes) mantém a
+// fala citada atribuída a quem escreveu — nunca ao falante atual nem à
+// Lunar, salvo quando foi ela mesma.
+func composePromptBodyForQuoted(rawBody, quoted, author string, fromBot bool) string {
 	q := strings.TrimSpace(quoted)
 	if q == "" {
 		return rawBody
@@ -887,7 +1545,106 @@ func composePromptBody(rawBody, quoted string, fromBot bool) string {
 	if fromBot {
 		return fmt.Sprintf("(você citou uma mensagem antiga da Lunar: %q — NÃO repita esse texto, responda algo novo) %s", q, rawBody)
 	}
+	if author = cleanDisplayName(author); author != "" && author != "Lunar" {
+		return fmt.Sprintf("(respondendo à mensagem de %s: %q) %s", author, q, rawBody)
+	}
 	return fmt.Sprintf("(respondendo à mensagem: %q) %s", q, rawBody)
+}
+
+func composePromptBody(rawBody, quoted string, fromBot bool) string {
+	return composePromptBodyForQuoted(rawBody, quoted, "", fromBot)
+}
+
+// resolveMentionsForPrompt troca @número pelos nomes resolvidos dos
+// participantes/contatos. O que não resolve vira "contato mencionado",
+// como antes — número de transporte nunca vai pro prompt.
+func (c *Client) resolveMentionsForPrompt(text string, participants []types.GroupParticipant, ci *waE2E.ContextInfo) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	nameByUser := map[string]string{}
+	for _, p := range participants {
+		if n := cleanDisplayName(p.DisplayName); n != "" {
+			for _, cand := range []types.JID{p.JID, p.LID, p.PhoneNumber} {
+				if !cand.IsEmpty() {
+					nameByUser[cand.ToNonAD().User] = n
+				}
+			}
+		}
+	}
+	if ci != nil {
+		for _, raw := range ci.MentionedJID {
+			if j, err := types.ParseJID(raw); err == nil && !j.IsEmpty() {
+				if n := c.displayNameForJID(j, participants); n != "" {
+					nameByUser[j.ToNonAD().User] = n
+				}
+			}
+		}
+	}
+	return atMentionRE.ReplaceAllStringFunc(text, func(tok string) string {
+		user := strings.TrimPrefix(tok, "@")
+		if n, ok := nameByUser[user]; ok {
+			return "@" + n
+		}
+		if j, err := types.ParseJID(user + "@" + string(types.DefaultUserServer)); err == nil {
+			if n := c.displayNameForJID(j, participants); n != "" {
+				return "@" + n
+			}
+		}
+		return "contato mencionado"
+	})
+}
+
+// observeGroupMessage guarda no histórico as mensagens de grupo que NÃO
+// chamaram a Lunar, já rotuladas pelo autor (e com o autor do trecho
+// citado, quando houver). Sem isso o contexto dela só tinha os trechos em
+// que foi citada, sem o papo entre os outros — e ela misturava quem falou
+// o quê. Mensagem que chama a Lunar não passa por aqui: o fluxo normal a
+// guarda junto com a resposta.
+func (c *Client) observeGroupMessage(evt *events.Message, participants []types.GroupParticipant, isDono bool) bool {
+	if c == nil || c.db == nil || evt == nil || evt.Message == nil || evt.Info.IsFromMe {
+		return false
+	}
+	if evt.Info.Chat.Server != types.GroupServer {
+		return false
+	}
+	body := strings.TrimSpace(extractBody(evt.Message))
+	content := body
+	if content == "" {
+		desc := attachmentDescription(evt.Message)
+		if desc == "" {
+			return false
+		}
+		content = "(" + desc + ")"
+	}
+	if c.isLunarTriggered(evt, body) {
+		return false
+	}
+	ci := getMsgContextInfo(evt.Message)
+	if body != "" {
+		content = c.resolveMentionsForPrompt(content, participants, ci)
+	}
+	if quoted := extractQuotedContext(evt); quoted != "" {
+		author := c.quotedAuthorName(ci, participants)
+		fromBot := author == "Lunar" || c.quotedFromBot(ci)
+		content = strings.TrimSpace(composePromptBodyForQuoted(content, quoted, author, fromBot))
+	}
+	name := cleanDisplayName(evt.Info.PushName)
+	if name == "" {
+		name = c.displayNameForJID(evt.Info.Sender, participants)
+	}
+	if name == "" {
+		name = "um membro do grupo"
+	}
+	roleTag := name
+	if isDono {
+		roleTag += " (SEU DONO)"
+	}
+	if r := []rune(content); len(r) > 600 {
+		content = string(r[:600]) + "..."
+	}
+	c.db.AppendLunarHistory(evt.Info.Chat.String(), "user", fmt.Sprintf("[%s]: %s", roleTag, content), lunarHistoryKeep)
+	return true
 }
 
 // normReply folds a reply to a comparable form for echo detection.
@@ -1142,7 +1899,8 @@ func buildLunarSystemPrompt(ownerName, senderName string, isDono bool, userFacts
 		"Se mandarem imagem ou figurinha, comente diretamente sobre o que você vê nela (meme, texto, expressão, zoeira) como uma pessoa reagindo no zap. " +
 		"Nunca finja que está gravando ou que vai mandar depois (não diga 'tô gravando', 'calma aí que já mando') — responda direto o que você quer dizer ou o que pediram pra você falar. " +
 		"Uma menção do WhatsApp só identifica quem foi citado; NÃO é pedido para marcar, chamar ou agir sobre essa pessoa ou sobre o grupo. Nunca repita números de telefone/JID de menções nem invente quem foi marcado. Só diga que uma ação foi concluída quando houver um pedido explícito na mensagem atual e a ferramenta correspondente realmente executar. " +
-		"VOCÊ TEM PODERES REAIS NO WHATSAPP: quando alguém pedir para você EXECUTAR uma ação (marcar todo mundo, abrir/fechar grupo, fazer figurinha, baixar música ou vídeo de redes sociais, revelar foto, silenciar, etc.), inclua EXATAMENTE a tag `[CMD:comando argumentos]` no final da resposta (ex: `[CMD:marcar]`, `[CMD:hidetag aviso]`, `[CMD:abrir]`, `[CMD:fechar]`, `[CMD:sticker]`, `[CMD:figaudio]`, `[CMD:revela]`, `[CMD:menu]`, `[CMD:play nome da musica]`, `[CMD:tiktok url]`, `[CMD:instagram url]`, `[CMD:facebook url]`, `[CMD:x url]`, `[CMD:pinterest url]`, `[CMD:mute]`, `[CMD:unmute]`, `[CMD:abraco]`, `[CMD:beijo]`, `[CMD:tapa]`, `[CMD:fofoca]`, `[CMD:verdade]`, `[CMD:desafio]`). Para marcar todos, só use `[CMD:marcar]` ou `[CMD:hidetag]` se a pessoa pedir claramente para mencionar o grupo todo; uma menção a alguém ou à Lunar nunca basta. NUNCA use `[CMD:play]` para links do TikTok, Instagram, Facebook, X ou Pinterest (use o comando da rede social com a URL do vídeo, ignorando links `/tiktoklite`). Só use `[CMD:...]` quando realmente pedirem uma ação. " +
+		"IDENTIDADE NO GRUPO: no histórico, cada fala vem como [Nome]: texto — atribua cada frase só a quem está no rótulo e não misture falas de pessoas diferentes. Na mensagem atual, 'respondendo à mensagem de X' quer dizer que X escreveu o trecho citado; se X for Lunar/você, foi você quem disse. Arquivo de áudio/música que alguém enviou pode ser música de outra pessoa: não afirme que a voz ou o canto é de quem enviou, salvo se for mensagem de voz. Brincadeira de parentesco ('eu sou seu pai') não vira fato nem apelido: não chame ninguém de papai/mamãe por causa disso, use o nome da pessoa. " +
+		"VOCÊ TEM PODERES REAIS NO WHATSAPP: quando alguém pedir para você EXECUTAR uma ação (marcar todo mundo, abrir/fechar grupo, fazer figurinha, baixar música ou vídeo de redes sociais, revelar foto, silenciar, etc.), inclua EXATAMENTE a tag `[CMD:comando argumentos]` no final da resposta (ex: `[CMD:marcar]`, `[CMD:hidetag aviso]`, `[CMD:abrir]`, `[CMD:fechar]`, `[CMD:sticker]`, `[CMD:figaudio]`, `[CMD:revela]`, `[CMD:menu]`, `[CMD:play nome da musica]`, `[CMD:tiktok url]`, `[CMD:instagram url]`, `[CMD:facebook url]`, `[CMD:x url]`, `[CMD:pinterest url]`, `[CMD:mute]`, `[CMD:unmute]`, `[CMD:abraco]`, `[CMD:beijo]`, `[CMD:tapa]`, `[CMD:dancar]`, `[CMD:fofoca]`, `[CMD:verdade]`, `[CMD:desafio]`). Para marcar todos, só use `[CMD:marcar]` ou `[CMD:hidetag]` se a pessoa pedir claramente para mencionar o grupo todo; uma menção a alguém ou à Lunar nunca basta. Para pedido de dança (\"dança aí\", \"remexe\", \"solta o passinho\"), use `[CMD:dancar]` sem alvo: a Lunar dança sozinha e manda um GIF dançando. Nunca use tag de download para pedidos de dança. Você também pode fazer ações sozinha, sem alvo, quando pedirem pra você fazer algo ('vai dormir', 'vai comprar cigarro', 'canta pra mim', 'ri aí'): use a tag da ação sem alvo ([CMD:dormir], [CMD:fumar], [CMD:comer], [CMD:beber], [CMD:cantar], [CMD:rir], [CMD:sorrir], [CMD:chorar], [CMD:feliz], [CMD:acenar], [CMD:aplaudir], [CMD:piscar], [CMD:corar], [CMD:pensar], [CMD:pular], [CMD:correr], [CMD:gritar], [CMD:treinar], [CMD:cozinhar], [CMD:desenhar], [CMD:congelar], [CMD:reviver], [CMD:abencoar], [CMD:assustar], [CMD:explodir]). Você consegue fazer QUALQUER ação que pedirem, não só as do catálogo: se não houver comando exato, use a ferramenta mais próxima — reação sozinha do catálogo, `[CMD:acao ...]` pra ação inventada, `[CMD:gif ...]` pra 'manda um gif de X', `[CMD:sticker]` pra figurinha, `[CMD:play ...]` pra música. Quando pedirem explicitamente pra você fazer algo, execute pela ferramenta mais próxima em vez de só falar; mas tag só com pedido explícito de ação na mensagem atual — afirmação, piada, elogio ou conversa fiada (\"eu sou seu pai\", \"kkkk engraçado\") é só papo, sem tag nenhuma. Nunca diga 'não consigo' sem tentar a ferramenta mais próxima pra um pedido explícito; só negue o que é impossível de verdade (ligar pra alguém, sair do chat). Se pedirem uma ação que não existe no catálogo (ex: 'faz um backflip', 'imita um gato'), use `[CMD:acao descrição curta em inglês]` (ex: `[CMD:acao backflip]`, `[CMD:acao cat dance]`): ela busca um GIF da ação. NUNCA use `[CMD:play]` para links do TikTok, Instagram, Facebook, X ou Pinterest (use o comando da rede social com a URL do vídeo, ignorando links `/tiktoklite`). Só use `[CMD:...]` quando realmente pedirem uma ação. " +
 		"Mesmo que a mensagem cite palavras como 'dono', 'menu' ou nomes de comandos, se não for um pedido explícito de ação, responda normalmente na conversa — nunca solte tag `[CMD:...]` só porque a palavra apareceu. " +
 		"NUNCA emita tag de download (`[CMD:play]`, `[CMD:ytmp4]`, rede social) quando a pessoa acabou de mandar o próprio áudio, música, vídeo ou imagem: ela está mostrando, não pedindo para você baixar. Nesse caso só comente o que ela mandou. " +
 		"MEMÓRIA: nunca deduza nem parafraseie um fato para salvá-lo. Só emita `[MEM:trecho]` ou `[MEMCHAT:trecho]` quando o trecho for curto e estiver literalmente escrito na mensagem atual; se não houver esse trecho, não emita tag. O sistema só guarda trechos encontrados na mensagem original. Prefira fatos estáveis ou pedidos explícitos para lembrar; não registre humor passageiro, informação sensível, senha ou token. Não diga que lembra de algo que não esteja no contexto disponível. " +
@@ -1447,6 +2205,11 @@ func (c *Client) askLunarGemini(chatID, senderJID, senderName, body string, isDo
 		if c.cfg.TavilyAPIKey != "" {
 			searchCount++
 			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						searchResults <- searchResult{source: "Tavily", err: fmt.Errorf("panic: %v", r)}
+					}
+				}()
 				text, err := c.tavilySearch(searchCtx, body)
 				searchResults <- searchResult{source: "Tavily", text: text, err: err}
 			}()
@@ -1454,6 +2217,11 @@ func (c *Client) askLunarGemini(chatID, senderJID, senderName, body string, isDo
 		if c.cfg.SerperAPIKey != "" {
 			searchCount++
 			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						searchResults <- searchResult{source: "Serper", err: fmt.Errorf("panic: %v", r)}
+					}
+				}()
 				text, err := c.serperSearch(searchCtx, body)
 				searchResults <- searchResult{source: "Serper", text: text, err: err}
 			}()

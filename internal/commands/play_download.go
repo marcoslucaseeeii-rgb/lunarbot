@@ -58,6 +58,16 @@ func SearchYouTubeIDViaYtDlp(query string) (string, error) {
 // FindAudioFromYtDlp retries across YouTube player clients; each can fail
 // independently due to bot checks or signature changes.
 func FindAudioFromYtDlp(rootDir, query string) ([]byte, error) {
+	// Link direto (Spotify, SoundCloud, TikTok, YouTube...): o PussyBox já
+	// entrega o áudio separado e rápido. Nome de música continua no yt-dlp
+	// abaixo, porque o PussyBox precisa de um link, não de uma busca.
+	if strings.HasPrefix(query, "http") && pussyboxEnabled() && pussyboxSupportedURL(query) {
+		if media, err := downloadPussyBoxMedia(query, pussyboxWantAudio, pussyboxMaxAudioBytes); err == nil && media.Kind == "audio" && len(media.Data) > 1024 {
+			return pussyboxAudioToMP3(rootDir, media), nil
+		} else if err != nil {
+			logger.Yellow("[PussyBox] áudio do link falhou, tentando Cobalt/yt-dlp: %v", err)
+		}
+	}
 	if os.Getenv("COBALT_API_URL") != "" && strings.HasPrefix(query, "http") {
 		if mp3, err := DownloadCobalt(query, true, 25*1024*1024); err == nil && len(mp3) > 1024 {
 			return mp3, nil
@@ -169,6 +179,10 @@ const (
 	// rapidGracePeriod is how long RapidAPI may run alone before yt-dlp is
 	// started in parallel. Whichever answers first wins.
 	rapidGracePeriod = 10 * time.Second
+	// pussyboxPlayGrace é a vantagem do PussyBox sobre a RapidAPI no .play:
+	// pra link direto ele começa na hora e a RapidAPI só entra se ele não
+	// responder nesse tempo (quem responder primeiro entrega o áudio).
+	pussyboxPlayGrace = 3 * time.Second
 )
 
 func playCacheGet(key string) []byte {
@@ -202,6 +216,28 @@ func playCachePut(key string, data []byte) {
 	}
 }
 
+// pussyboxFastForPlay diz se o caminho "yt" (que tenta o PussyBox primeiro)
+// pode começar junto com a RapidAPI, sem esperar o grace period. Só vale pra
+// link direto — busca por nome ("ytsearch1:...") não tem URL pro PussyBox.
+func pussyboxFastForPlay(dlQuery string) bool {
+	return strings.HasPrefix(dlQuery, "http") && pussyboxEnabled() && pussyboxSupportedURL(dlQuery)
+}
+
+// playFetchFinalError escolhe o erro que vai pro chat quando os dois caminhos
+// falham. O da RapidAPI costuma ser só "context deadline exceeded" (timeout
+// do nosso cliente, ex.: 20s esperando a conversão deles), o que escondia a
+// causa de verdade. O caminho "yt" tenta PussyBox→Cobalt→yt-dlp, então o erro
+// dele é o que explica a falha — é o que a pessoa precisa ler.
+func playFetchFinalError(rapidErr, ytErr error) error {
+	if ytErr != nil {
+		return ytErr
+	}
+	if rapidErr != nil {
+		return rapidErr
+	}
+	return fmt.Errorf("falha ao baixar áudio")
+}
+
 // fetchPlayAudio resolves the song bytes for .play, racing RapidAPI (when a
 // key is configured) against yt-dlp. When the video id is known, yt-dlp is
 // pointed straight at the watch URL so it does not repeat the YouTube search.
@@ -225,54 +261,78 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 	type audioRes struct {
 		data []byte
 		err  error
+		src  string // "rapid" ou "yt" (yt = PussyBox→Cobalt→yt-dlp)
 	}
 	ch := make(chan audioRes, 2)
 
 	ytStarted := false
-	startYt := func() {
+	startYt := func() bool {
 		if ytStarted {
-			return
+			return false
 		}
 		ytStarted = true
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.Red("[safego] panic em tarefa de download: %v", r)
-					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r)}
+					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r), src: "yt"}
 				}
 			}()
 			d, e := FindAudioFromYtDlp(rootDir, dlQuery)
-			ch <- audioRes{d, e}
+			ch <- audioRes{data: d, err: e, src: "yt"}
 		}()
+		return true
 	}
 
-	pending := 0
-	if rapidKey != "" && vid != "" {
-		pending = 1
+	rapidStarted := false
+	startRapid := func() bool {
+		if rapidStarted || rapidKey == "" || vid == "" {
+			return false
+		}
+		rapidStarted = true
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
 					logger.Red("[safego] panic em tarefa de download: %v", r)
-					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r)}
+					ch <- audioRes{err: fmt.Errorf("panic no download: %v", r), src: "rapid"}
 				}
 			}()
 			d, e := downloadRapidAPIMP3(rapidKey, vid)
-			ch <- audioRes{d, e}
+			ch <- audioRes{data: d, err: e, src: "rapid"}
 		}()
-	} else {
-		startYt()
-		pending = 1
+		return true
 	}
 
-	grace := time.NewTimer(rapidGracePeriod)
-	defer grace.Stop()
-
-	var lastErr error
-	for pending > 0 {
-		var timeout <-chan time.Time
-		if !ytStarted {
-			timeout = grace.C
+	// Quem sai primeiro:
+	// - link direto (o PussyBox consegue baixar): ele já, e a RapidAPI só
+	//   entra se ele não responder no grace — o link vai pro PussyBox na
+	//   hora e a RapidAPI nem é gasta quando ele responde rápido.
+	// - resto: RapidAPI já (comportamento antigo), yt-dlp no grace/falha.
+	pending := 0
+	pussyFast := pussyboxFastForPlay(dlQuery)
+	if pussyFast {
+		if startYt() {
+			pending++
 		}
+	} else if startRapid() {
+		pending++
+	} else if startYt() {
+		pending++
+	}
+
+	gracePeriod := rapidGracePeriod
+	if pussyFast {
+		gracePeriod = pussyboxPlayGrace
+	}
+	grace := time.NewTimer(gracePeriod)
+	defer grace.Stop()
+	var graceCh <-chan time.Time
+	if !ytStarted || !rapidStarted {
+		graceCh = grace.C
+	}
+
+	var rapidErr, ytErr error
+	for pending > 0 {
 		select {
 		case r := <-ch:
 			pending--
@@ -280,23 +340,31 @@ func fetchPlayAudio(rootDir, rapidKey, vid, query string) ([]byte, error) {
 				playCachePut(cacheKey, r.data)
 				return r.data, nil
 			}
-			if r.err != nil {
-				lastErr = r.err
+			if r.src == "rapid" {
+				rapidErr = r.err
+				// RapidAPI falhou: yt-dlp entra na hora, sem esperar o grace.
+				if startYt() {
+					pending++
+				}
+			} else {
+				ytErr = r.err
+				// PussyBox/yt-dlp falhou: RapidAPI entra na hora (se houver).
+				if startRapid() {
+					pending++
+				}
 			}
-			// RapidAPI failed early: fall back to yt-dlp immediately.
-			if !ytStarted {
-				startYt()
+		case <-graceCh:
+			// Grace estourou sem resposta: entra quem ainda não começou.
+			if pussyFast {
+				if startRapid() {
+					pending++
+				}
+			} else if startYt() {
 				pending++
 			}
-		case <-timeout:
-			startYt()
-			pending++
 		case <-ctx.Done():
 			return nil, fmt.Errorf("tempo esgotado ao baixar o áudio")
 		}
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("falha ao baixar áudio")
-	}
-	return nil, lastErr
+	return nil, playFetchFinalError(rapidErr, ytErr)
 }

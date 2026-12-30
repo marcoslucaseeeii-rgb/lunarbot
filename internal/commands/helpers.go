@@ -37,6 +37,17 @@ func cleanDigits(s string) string {
 	return b.String()
 }
 
+// truncateRunes corta s para no máximo n runas (acrescentando "..." quando
+// corta). Cortar por byte (s[:n]) pode partir uma runa multibyte (ex.: "ã")
+// e gerar UTF-8 inválido no nome desenhado nos cards.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}
+
 func toUserJID(s string) types.JID {
 	s = strings.TrimSpace(s)
 	if s == "" {

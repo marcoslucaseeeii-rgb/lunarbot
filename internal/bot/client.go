@@ -288,6 +288,9 @@ func (c *Client) handleEvent(rawEvt any) {
 }
 
 func (c *Client) ResolvePN(jid types.JID) types.JID {
+	if c == nil || c.wa == nil || c.wa.Store == nil {
+		return jid.ToNonAD()
+	}
 	if jid.Server == types.HiddenUserServer {
 		if pn, err := c.wa.Store.LIDs.GetPNForLID(context.Background(), jid); err == nil && !pn.IsEmpty() {
 			return pn.ToNonAD()

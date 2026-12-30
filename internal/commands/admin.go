@@ -765,35 +765,6 @@ func registerAdmin(r *Registry) {
 		},
 	})
 
-	r.Register(&Command{
-		Name: "enquete", Aliases: []string{"votacao", "poll"}, Category: "admin", Admin: true, OnlyGroup: true,
-		Description: "Cria uma enquete rápida (.enquete pergunta | op1 | op2)",
-		Execute: func(ctx *Context) error {
-			parts := strings.Split(ctx.Q, "|")
-			if len(parts) < 3 {
-				return ctx.Reply("❗ Use: `.enquete Pergunta | Opção 1 | Opção 2`")
-			}
-			question := strings.TrimSpace(parts[0])
-			var sb strings.Builder
-			sb.WriteString(fmt.Sprintf("📊 *ENQUETE:* %s\n\n", question))
-			nums := []string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"}
-			idx := 0
-			for _, opt := range parts[1:] {
-				opt = strings.TrimSpace(opt)
-				if opt == "" {
-					continue
-				}
-				emoji := "•"
-				if idx < len(nums) {
-					emoji = nums[idx]
-				}
-				sb.WriteString(fmt.Sprintf("%s %s\n", emoji, opt))
-				idx++
-			}
-			sb.WriteString("\n_Reaja ou responda com o número da sua escolha!_")
-			return ctx.Reply(sb.String())
-		},
-	})
 }
 
 // isBotTarget reports whether target is the bot's own account.

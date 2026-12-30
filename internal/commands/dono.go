@@ -684,7 +684,10 @@ func contactNames(ctx *Context, j types.JID) []string {
 	if err != nil {
 		return nil
 	}
-	return []string{ci.FullName, ci.PushName, ci.FirstName}
+	// PushName primeiro: é o nome do perfil no WhatsApp (o que aparece nas
+	// conversas/menções). FullName pode ser nome cadastral/comercial e fazia
+	// o card divergir da legenda (Sieger no card, @Vitor na menção).
+	return []string{ci.PushName, ci.FullName, ci.FirstName}
 }
 
 // normalizeName keeps only letters and digits, lowercased, so "Ryan Derson😍"
