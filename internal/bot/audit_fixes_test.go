@@ -15,7 +15,7 @@ func TestSynthesizeEdgeTTSRespectsTimeout(t *testing.T) {
 		t.Skip("fake edge-tts precisa de /bin/sh")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "edge-tts"), []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "edge-tts"), []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
