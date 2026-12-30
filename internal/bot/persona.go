@@ -465,7 +465,14 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 	// answered as conversation, never mistaken for a command (e.g. "Dono kkkk ...").
 	if mentionsLunar && len(rawFields) > 0 {
 		first := strings.ToLower(strings.Trim(rawFields[0], ",:;.!?"))
-		if c.registry != nil && c.registry.Get(first) != nil && first != "." {
+		// O comando precisa vir DEPOIS da menção: em "ajuda nós ai lunar" o
+		// "ajuda" inicial é verbo da frase — tratá-lo como .menu gerava
+		// "Categoria ou comando nós ai não encontrado" no meio da conversa.
+		// "ajuda nós" logo após a menção também é frase, não o comando de ajuda.
+		loc := lunarMentionRE.FindStringIndex(body)
+		afterMention := loc != nil && loc[0] < strings.Index(strings.ToLower(body), strings.ToLower(rawFields[0]))
+		helpVerb := (first == "ajuda" || first == "ajudar" || first == "ajude" || first == "socorro") && len(rawFields) > 1
+		if afterMention && !helpVerb && c.registry != nil && c.registry.Get(first) != nil && first != "." {
 			// Avoid hijacking casual chat like "lunar oi" or "lunar tudo bem"
 			if first != "oi" && first != "ola" && first != "olá" {
 				canonical := c.registry.Get(first).Name
