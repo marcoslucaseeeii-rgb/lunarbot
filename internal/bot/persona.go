@@ -286,10 +286,69 @@ func aiMassMentionCommand(cmdName string) bool {
 	}
 }
 
+// explicitGroupOpenCloseRequest só autoriza abrir/fechar o grupo diante de
+// uma ORDEM clara na mensagem atual ("fecha o grupo", "pode fechar o
+// grupo", "quero que você feche o grupo"). Pergunta sobre o comando ("qual
+// é o comando pra fechar o grupo?", "me fala o comando de fechar") é só
+// pergunta: executar nela fechava o grupo quando o usuário queria apenas
+// saber qual comando usar.
+func explicitGroupOpenCloseRequest(body string, closeGroup bool) bool {
+	if strings.Contains(body, "?") {
+		return false
+	}
+	cleaned := normalizedLunarActionText(body)
+	if cleaned == "" {
+		return false
+	}
+	fields := strings.Fields(cleaned)
+	verbs := map[string]struct{}{"abre": {}, "abrir": {}, "abra": {}}
+	if closeGroup {
+		verbs = map[string]struct{}{"fecha": {}, "fechar": {}, "feche": {}}
+	}
+	verbIdx := -1
+	for i, f := range fields {
+		if _, ok := verbs[f]; ok {
+			verbIdx = i
+			break
+		}
+	}
+	if verbIdx < 0 {
+		return false
+	}
+	foundGroup := false
+	for i := verbIdx + 1; i < len(fields) && i <= verbIdx+3; i++ {
+		if fields[i] == "grupo" {
+			foundGroup = true
+			break
+		}
+	}
+	if !foundGroup {
+		return false
+	}
+	// Antes do verbo só pode vir vocabulário de pedido direto. Qualquer
+	// palavra de pergunta/dúvida (qual, como, comando, fala, significa...)
+	// reprova — e também reprova a negação ("não fecha o grupo").
+	allowedPrefix := map[string]struct{}{
+		"agora": {}, "ai": {}, "bora": {}, "e": {}, "favor": {}, "me": {},
+		"pfv": {}, "pode": {}, "por": {}, "preciso": {}, "que": {}, "quero": {},
+		"so": {}, "vai": {}, "vc": {}, "voce": {},
+	}
+	for _, tok := range fields[:verbIdx] {
+		if _, ok := allowedPrefix[tok]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func aiCommandAllowedByCurrentMessage(cmdName, body string) bool {
 	switch strings.ToLower(strings.TrimSpace(cmdName)) {
 	case "limparcontexto":
 		return explicitLunarContextResetRequest(body)
+	case "fechar":
+		return explicitGroupOpenCloseRequest(body, true)
+	case "abrir":
+		return explicitGroupOpenCloseRequest(body, false)
 	default:
 		if aiMassMentionCommand(cmdName) {
 			return explicitMassMentionRequest(body)
@@ -304,6 +363,12 @@ func aiCommandRejectionReply(cmdName string) string {
 	}
 	if strings.EqualFold(strings.TrimSpace(cmdName), "limparcontexto") {
 		return "não limpei o contexto: só apago o histórico e as lembranças compartilhadas deste grupo quando um admin pede isso claramente"
+	}
+	if strings.EqualFold(strings.TrimSpace(cmdName), "fechar") {
+		return "não fechei o grupo: você só perguntou sobre o comando. Se quiser fechar de verdade, peça 'fecha o grupo'"
+	}
+	if strings.EqualFold(strings.TrimSpace(cmdName), "abrir") {
+		return "não abri o grupo: você só perguntou sobre o comando. Se quiser abrir de verdade, peça 'abre o grupo'"
 	}
 	return "não executei essa ação porque não entendi um pedido explícito"
 }
@@ -676,9 +741,9 @@ func (c *Client) parseNaturalCommand(body string) (cmdName string, args []string
 		return "listdono", nil, "", true
 	case isShortAsk && strings.Contains(lower, "revela") || strings.Contains(lower, "visualização única") || strings.Contains(lower, "visualizacao unica"):
 		return "revela", nil, "", true
-	case strings.Contains(lower, "abre o grupo") || strings.Contains(lower, "abrir grupo") || strings.Contains(lower, "abrir o grupo"):
+	case explicitGroupOpenCloseRequest(body, false):
 		return "abrir", nil, "", true
-	case strings.Contains(lower, "fecha o grupo") || strings.Contains(lower, "fechar grupo") || strings.Contains(lower, "fechar o grupo"):
+	case explicitGroupOpenCloseRequest(body, true):
 		return "fechar", nil, "", true
 	case strings.HasPrefix(lower, "bane ") || strings.HasPrefix(lower, "ban ") || strings.HasPrefix(lower, "expulsa "):
 		return "ban", rawFields[1:], strings.Join(rawFields[1:], " "), true
