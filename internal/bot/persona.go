@@ -1264,13 +1264,6 @@ func attachmentDescription(m *waE2E.Message) string {
 		if dur != "" {
 			desc += " de " + dur
 		}
-		if fn := strings.TrimSpace(a.GetFileName()); fn != "" {
-			r := []rune(fn)
-			if len(r) > 80 {
-				fn = string(r[:80]) + "..."
-			}
-			desc += " (" + fn + ")"
-		}
 		return desc
 	case u.ImageMessage != nil:
 		return "imagem"

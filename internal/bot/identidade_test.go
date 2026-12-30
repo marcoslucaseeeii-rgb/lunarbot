@@ -37,11 +37,10 @@ func TestComposePromptBodyComAutorDaCitacao(t *testing.T) {
 
 func TestAttachmentDescriptionDistingueVozDeMusica(t *testing.T) {
 	music := &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
-		PTT:      proto.Bool(false),
-		Seconds:  proto.Uint32(133),
-		FileName: proto.String("AUD-20261228-WA0400.mp3"),
+		PTT:     proto.Bool(false),
+		Seconds: proto.Uint32(133),
 	}}
-	if got := attachmentDescription(music); !strings.Contains(got, "arquivo de áudio/música de 2:13") || !strings.Contains(got, "AUD-20261228") {
+	if got := attachmentDescription(music); !strings.Contains(got, "arquivo de áudio/música de 2:13") {
 		t.Fatalf("arquivo de música precisa ser descrito como arquivo, não como voz do remetente: %q", got)
 	}
 	voice := &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
@@ -58,9 +57,8 @@ func TestExtractQuotedContextDeAudioCitado(t *testing.T) {
 		AudioMessage: &waE2E.AudioMessage{
 			ContextInfo: &waE2E.ContextInfo{
 				QuotedMessage: &waE2E.Message{AudioMessage: &waE2E.AudioMessage{
-					PTT:      proto.Bool(false),
-					Seconds:  proto.Uint32(238),
-					FileName: proto.String("AUD-20261228.mp3"),
+					PTT:     proto.Bool(false),
+					Seconds: proto.Uint32(238),
 				}},
 			},
 		},
